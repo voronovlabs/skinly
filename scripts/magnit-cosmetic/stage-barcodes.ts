@@ -2,16 +2,29 @@
  * ЭТАП 4 — поиск настоящих EAN/GTIN. Никакой БД.
  *
  * Для товаров с временным barcode `mc:<externalId>` ищет настоящий штрихкод
- * на barcode-list.ru (тот же проверенный клиент/скоринг, что у
- * enrich-farera-barcodes: scripts/farera/barcode-list — rate-limit 1 запрос
- * в 2–3 сек, retry, score/classify). Результаты — ENRICHMENT-кандидаты,
- * append-only в data/raw/magnit-cosmetic-barcode-matches.jsonl.
+ * во внешнем каталоге. Источники (--barcode-source):
+ *   - olegon (ПО УМОЛЧАНИЮ) — barcodes.olegon.ru (scripts/farera/olegon.ts):
+ *     поиск по названию → pre-rank выдачи → топ карточек → EAN из явного
+ *     блока карточки. Нужна сессия data/olegon/session.json
+ *     (npx tsx scripts/olegon/bootstrap-session.ts);
+ *   - barcode-list — прежний barcode-list.ru (scripts/farera/barcode-list.ts),
+ *     оставлен как необязательный fallback (источник нестабилен: отдаёт
+ *     HTTP 200 c пустой формой без результатов и без empty-state).
+ * Результаты — ENRICHMENT-кандидаты, append-only в
+ * data/raw/magnit-cosmetic-barcode-matches.jsonl (поле source различает
+ * источники; старые строки barcode-list читаются как раньше).
  *
  * Multi-query fallback: для каждого товара строится до 3 запросов от
  * строгого к широкому (query-builder.ts: бренд без дубля, объём отдельно,
  * без служебных слов). Запросы пробуются по очереди; первый matched
  * останавливает перебор; ambiguous-кандидаты со всех запросов объединяются;
- * not_found — только если ВСЕ запросы вернули пустой список.
+ * not_found — только если ВСЕ запросы вернули пустой/нерелевантный список
+ * (для olegon пустота = ЯВНЫЙ empty-state «Нет таких товаров»; неполная/
+ * подозрительная страница и антибот — это error, НЕ not_found).
+ *
+ * Circuit breaker: CONSECUTIVE_ERROR_LIMIT товаров подряд со статусом
+ * error останавливают этап (сессия истекла / сайт лёг — дальше долбить
+ * бессмысленно). Один неудачный query товар не хоронит.
  *
  * Resume — из самого matches-JSONL: у externalId берётся ПОСЛЕДНИЙ статус
  * (файл append-only, повторные строки допустимы; import тоже берёт
@@ -28,19 +41,30 @@ import {
   type BarcodeCandidate,
   type ClassifyResult,
 } from "../farera/barcode-list";
+import {
+  searchOlegonAndClassify,
+  type OlegonCard,
+} from "../farera/olegon";
 import { BARCODE_PREFIX, PATHS } from "./config";
 import { log, ts } from "./logger";
-import { buildSearchQueries } from "./query-builder";
+import { buildOlegonSearchQueries, buildSearchQueries } from "./query-builder";
 import { appendJsonl, saveJson, streamJsonl } from "./storage";
 import type { BarcodeMatchLine, NormalizedMagnitProduct } from "./types";
 
 /** Сколько кандидатов сохранять в строке матча (как у farera). */
 const MAX_CANDIDATES_OUT = 8;
 
+/** Circuit breaker: столько товаров подряд со status=error → стоп этапа. */
+const CONSECUTIVE_ERROR_LIMIT = 5;
+
+export type BarcodeSource = "olegon" | "barcode-list";
+
 export interface BarcodesOptions {
+  /** Источник поиска EAN. По умолчанию — olegon. */
+  source: BarcodeSource;
   /** Ограничение по ЧИСЛУ ТОВАРОВ (не HTTP-запросов). 0 = без лимита. */
   limit: number;
-  /** Не ходить на barcode-list.ru: показать сгенерированные запросы, ничего не писать. */
+  /** Без HTTP: показать сгенерированные запросы, ничего не писать. */
   dryRun: boolean;
   /** Повторить товары, у которых последний статус = error. */
   retryErrors: boolean;
@@ -63,7 +87,9 @@ function shouldRetry(
 
 export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
   const startedAt = Date.now();
-  ts(`stage 4 (barcodes): ${path.basename(PATHS.normalizedJsonl)} → ${path.basename(PATHS.barcodeMatchesJsonl)}${opts.dryRun ? " (dry-run)" : ""}`);
+  ts(
+    `stage 4 (barcodes, source=${opts.source}): ${path.basename(PATHS.normalizedJsonl)} → ${path.basename(PATHS.barcodeMatchesJsonl)}${opts.dryRun ? " (dry-run)" : ""}`,
+  );
 
   // resume: externalId → ПОСЛЕДНИЙ статус (маленькая Map, записи не держим).
   // JSONL append-only: повторные строки на externalId допустимы, побеждает
@@ -79,6 +105,7 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
     alreadyDone: 0,
     processed: 0,
     httpSearches: 0,
+    httpDetails: 0,
     matched: 0,
     matchedFirstQuery: 0,
     matchedFallback: 0,
@@ -86,6 +113,10 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
     notFound: 0,
     errors: 0,
   };
+
+  /** Circuit breaker: товары подряд, завершившиеся status=error. */
+  let consecutiveErrors = 0;
+  let circuitBroken = false;
 
   for await (const { value: p } of streamJsonl<NormalizedMagnitProduct>(PATHS.normalizedJsonl)) {
     stats.scanned++;
@@ -103,7 +134,13 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
     stats.processed++;
 
     const brand = p.brand && p.brand !== "Unknown" ? p.brand : null;
-    const { queries, volume } = buildSearchQueries(brand, p.name);
+    // Olegon требует свою стратегию запросов: тип товара и форма выпуска
+    // («дезодорант», «стик») сохраняются, иначе точный SKU не попадает в
+    // пятёрку выдачи. Стратегия barcode-list не изменилась.
+    const { queries, volume } =
+      opts.source === "olegon"
+        ? buildOlegonSearchQueries(brand, p.name)
+        : buildSearchQueries(brand, p.name);
 
     if (opts.dryRun) {
       ts(`barcode ${p.externalId}: "${p.name.slice(0, 80)}" volume=${volume ?? "—"}`);
@@ -119,19 +156,36 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
     const pool = new Map<string, BarcodeCandidate>();
     let fetchErrors = 0;
     let lastError = "";
+    // olegon: кэш карточек между fallback-query одного товара.
+    const cardCache = new Map<string, OlegonCard>();
 
     for (let i = 0; i < queries.length; i++) {
       const q = queries[i];
       queriesTried.push(q);
       ts(`barcode ${p.externalId}: try ${i + 1}/${queries.length} query="${q}"`);
-      stats.httpSearches++;
       let res: ClassifyResult;
       try {
-        const html = await fetchSearchHtml(q, ts); // rate-limit внутри клиента
-        const candidates = parseSearchResults(html);
-        res = classifyCandidates({ brand, title: p.name, volume }, candidates);
+        if (opts.source === "olegon") {
+          // Поиск + pre-rank + карточки + классификация внутри клиента.
+          res = await searchOlegonAndClassify(
+            { brand, title: p.name, volume },
+            q,
+            ts,
+            {
+              cardCache,
+              onHttp: (kind) =>
+                kind === "search" ? stats.httpSearches++ : stats.httpDetails++,
+            },
+          );
+        } else {
+          stats.httpSearches++;
+          const html = await fetchSearchHtml(q, ts); // rate-limit внутри клиента
+          const candidates = parseSearchResults(html);
+          res = classifyCandidates({ brand, title: p.name, volume }, candidates);
+        }
       } catch (e) {
-        // Сетевая ошибка одного query не хоронит товар — пробуем следующий.
+        // Ошибка одного query (сеть/антибот/битая структура) не хоронит
+        // товар — пробуем следующий query.
         fetchErrors++;
         lastError = (e as Error).message.slice(0, 200);
         ts(`barcode ${p.externalId}: query ${i + 1} ERROR — ${lastError}`);
@@ -154,7 +208,7 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
     }
 
     const common = {
-      source: "barcode-list" as const,
+      source: opts.source,
       externalId: p.externalId,
       queriesTried,
       volume,
@@ -227,6 +281,22 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
       ts(`barcode ${p.externalId}: not_found (${queriesTried.length} queries) (повтор: --retry-not-found)`);
     }
     await appendJsonl(PATHS.barcodeMatchesJsonl, line); // сразу на диск
+
+    // ── circuit breaker ──
+    if (line.status === "error") {
+      consecutiveErrors++;
+      if (consecutiveErrors >= CONSECUTIVE_ERROR_LIMIT) {
+        circuitBroken = true;
+        ts(
+          `⛔ circuit breaker: ${consecutiveErrors} товаров подряд со status=error — останавливаю этап. ` +
+            `Проверь сессию (npx tsx scripts/olegon/bootstrap-session.ts) / доступность источника, ` +
+            `затем повтори с --retry-errors.`,
+        );
+        break;
+      }
+    } else {
+      consecutiveErrors = 0;
+    }
   }
 
   const durationSec = Math.round((Date.now() - startedAt) / 1000);
@@ -236,19 +306,25 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
       : 0;
   await saveJson(PATHS.summaryJson, {
     stage: "barcodes",
+    source: opts.source,
     startedAt: new Date(startedAt).toISOString(),
     durationSec,
     ...stats,
     avgQueriesPerProduct: avgQueries,
+    circuitBroken,
   });
   log("\n─── Итог (этап 4: barcodes) ───");
+  log(`Источник:               ${opts.source}`);
   log(`Записей просмотрено:    ${stats.scanned}`);
   log(`Уже с настоящим EAN:    ${stats.realBarcode}`);
   log(`Уже обработано ранее:   ${stats.alreadyDone}`);
   log(`Товаров обработано:     ${stats.processed}`);
   if (!opts.dryRun) {
-    log(`HTTP-запросов к barcode-list.ru: ${stats.httpSearches}`);
-    log(`Среднее запросов/товар: ${avgQueries}`);
+    log(`HTTP: поисков ${stats.httpSearches}, карточек ${stats.httpDetails}`);
+    log(`Среднее поисков/товар:  ${avgQueries}`);
+  }
+  if (circuitBroken) {
+    log(`⛔ Этап остановлен circuit breaker'ом (${CONSECUTIVE_ERROR_LIMIT} error-товаров подряд).`);
   }
   log(`matched:                ${stats.matched}`);
   log(`  на первом запросе:    ${stats.matchedFirstQuery}`);

@@ -54,6 +54,8 @@ const { values: args, positionals } = parseArgs({
     verbose: { type: "boolean", default: false },
     /** images: база публичного URL ("" → относительный /product-images/...). */
     "public-base-url": { type: "string" },
+    /** barcodes: источник EAN — "olegon" (по умолчанию) или "barcode-list". */
+    "barcode-source": { type: "string", default: "olegon" },
     /** barcodes: повторить товары со status=error. */
     "retry-errors": { type: "boolean", default: false },
     /** barcodes: повторить товары со status=not_found (последняя запись). */
@@ -78,12 +80,13 @@ function usage(): void {
   log("  retry-failed  этап 1: повтор неудачных из failed-products.jsonl");
   log("  normalize     этап 2: raw JSONL → normalized-products.jsonl");
   log("  images        этап 3: изображения → storage/product-images (+замена imageUrl)");
-  log("  barcodes      этап 4: поиск EAN на barcode-list.ru → matches JSONL");
+  log("  barcodes      этап 4: поиск EAN (olegon | barcode-list) → matches JSONL");
   log("  import        этап 5: normalized JSONL → Postgres (upsertProduct)");
   log("");
   log("Флаги: --limit N --offset N --all --sample-categories --category-url URL");
   log("  --product-url URL --refetch --save-json --headful --debug --verbose");
-  log("  --public-base-url URL --retry-errors --retry-not-found --retry-ambiguous");
+  log("  --public-base-url URL --barcode-source olegon|barcode-list");
+  log("  --retry-errors --retry-not-found --retry-ambiguous");
   log("  --dry-run --force --experimental");
   log("");
   log("Проба: npm run magnit:scrape -- --experimental --limit 5");
@@ -140,8 +143,15 @@ async function main(): Promise<void> {
       });
       return;
 
-    case "barcodes":
+    case "barcodes": {
+      const source = args["barcode-source"] ?? "olegon";
+      if (source !== "olegon" && source !== "barcode-list") {
+        log(`Неизвестный --barcode-source: "${source}" (допустимо: olegon | barcode-list)`);
+        process.exitCode = 1;
+        return;
+      }
       await runBarcodes({
+        source,
         limit: LIMIT,
         dryRun: args["dry-run"] ?? false,
         retryErrors: args["retry-errors"] ?? false,
@@ -149,6 +159,7 @@ async function main(): Promise<void> {
         retryAmbiguous: args["retry-ambiguous"] ?? false,
       });
       return;
+    }
 
     case "import":
       await runImport({

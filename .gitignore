@@ -57,6 +57,8 @@ prisma/dev.db-journal
 /data/state/
 /data/debug/
 /data/magnit-cosmetic/
+# olegon: cookies сессии + persistent chrome-профиль (секреты, не комитим)
+/data/olegon/
 
 # Generated audit/migration reports (артефакты запуска, не код)
 /reports/product-image-*.json

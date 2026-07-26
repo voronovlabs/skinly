@@ -117,6 +117,11 @@ function isLineToken(t: string): boolean {
   return /[a-z0-9]/i.test(t) || /№/.test(t);
 }
 
+/** Склейка частей запроса с нормализацией пробелов. */
+function join(parts: Array<string | null>): string {
+  return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+
 export interface BuiltQueries {
   /** До MAX_QUERIES уникальных запросов, от строгого к широкому. Минимум 1. */
   queries: string[];
@@ -172,9 +177,6 @@ export function buildSearchQueries(
     hasLatinLine && line.length > 0 && line.length < core.length ? line : core
   ).slice(0, CORE_MAX_TOKENS);
 
-  const join = (parts: Array<string | null>): string =>
-    parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-
   // Широкое ядро: минус последний токен (но не короче 1).
   const broad = base.slice(0, Math.max(1, Math.min(2, base.length - 1)));
 
@@ -201,5 +203,111 @@ export function buildSearchQueries(
     if (q) queries.push(q);
   }
 
+  return { queries, volume };
+}
+
+/* ───────── Olegon-стратегия ───────── */
+
+/**
+ * Форм/тип-слова, которые Olegon-запросы обязаны СОХРАНЯТЬ (в отличие от
+ * стратегии barcode-list, которая сужает ядро до латинских токенов линейки).
+ * Живой кейс: «Old Spice Whitewater 50 мл» (без «дезодорант»/«стик») давал
+ * на olegon пятёрку из наборов и спреев БЕЗ точного SKU; запрос с типом и
+ * формой («ДЕЗОДОРАНТ … СТИК 50МЛ») возвращает нужную карточку.
+ */
+const OLEGON_FORM_WORDS = new Set([
+  "стик",
+  "спрей",
+  "аэрозоль",
+  "ролик",
+  "шариковый",
+  "твердый",
+]);
+
+/** Нормализовать единицы внутри строки: «50мл» → «50 мл», «4шт» → «4 шт». */
+function normalizeVolumeUnits(s: string): string {
+  VOLUME_RE.lastIndex = 0;
+  return s.replace(
+    VOLUME_RE,
+    (_m, n: string, u: string) =>
+      ` ${n.replace(",", ".")} ${UNIT_CANON[u.toLowerCase()] ?? u.toLowerCase()} `,
+  );
+}
+
+/**
+ * Поисковые запросы для barcodes.olegon.ru. Ключевое отличие от
+ * buildSearchQueries: НЕ удаляем тип товара («дезодорант», «шампунь»…) и
+ * форму выпуска («стик», «спрей»…), сохраняем оттенки/тона и объём.
+ * Нормализуются только пробелы, дубли бренда и единицы измерения.
+ *
+ *   1. Максимально полное очищенное название (бренд добавляется, только
+ *      если его нет в названии):      «Дезодорант Old Spice Whitewater стик 50 мл»
+ *   2. Бренд первым + ядро без служебных слов, С типом и формой + объём:
+ *                                     «Old Spice Дезодорант Whitewater стик 50 мл»
+ *   3. Широкий: бренд + линейка (латиница/цифры/№, включая тона) + форм-слова:
+ *                                     «Old Spice Whitewater стик»
+ */
+export function buildOlegonSearchQueries(
+  brand: string | null,
+  name: string,
+): BuiltQueries {
+  const volume = extractVolume(name);
+
+  const brandKeys = new Set(
+    (brand ?? "")
+      .split(/\s+/)
+      .map((t) => tokenKey(stripPunct(t)))
+      .filter(Boolean),
+  );
+  const nameTokenKeys = new Set(
+    name.split(/\s+/).map((t) => tokenKey(stripPunct(t))).filter(Boolean),
+  );
+  const nameHasBrand =
+    brandKeys.size > 0 && [...brandKeys].every((k) => nameTokenKeys.has(k));
+
+  // 1: полное название, только нормализация единиц/пробелов (+бренд при отсутствии).
+  const q1 = join([nameHasBrand ? null : brand, normalizeVolumeUnits(name)]);
+
+  // Ядро: без бренда, без объёма, без стоп-слов; тип/форма/тона СОХРАНЯЮТСЯ
+  // (STOP_WORDS не содержит слов типа/формы).
+  VOLUME_RE.lastIndex = 0;
+  const restNoVolume = name.replace(VOLUME_RE, " ");
+  const seen = new Set<string>();
+  const core: string[] = [];
+  for (const raw of restNoVolume.split(/\s+/)) {
+    const t = stripPunct(raw);
+    if (!t) continue;
+    const key = tokenKey(t);
+    if (brandKeys.has(key)) continue;
+    if (STOP_WORDS.has(key)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    core.push(t);
+  }
+
+  // 2: бренд первым + ядро + объём.
+  const q2 = join([brand, ...core, volume]);
+
+  // 3: бренд + токены линейки/маркировки + форм-слова; если пусто — 2 первых токена ядра.
+  const lineAndForm = core.filter(
+    (t) => isLineToken(t) || OLEGON_FORM_WORDS.has(tokenKey(t)),
+  );
+  const broad = lineAndForm.length > 0 ? lineAndForm : core.slice(0, 2);
+  const q3 = join([brand, ...broad]);
+
+  const queries: string[] = [];
+  const uniq = new Set<string>();
+  for (const q of [q1, q2, q3]) {
+    if (!q) continue;
+    const key = q.toLowerCase();
+    if (uniq.has(key)) continue;
+    uniq.add(key);
+    queries.push(q);
+    if (queries.length >= MAX_QUERIES) break;
+  }
+  if (queries.length === 0) {
+    const q = join([brand, name]);
+    if (q) queries.push(q);
+  }
   return { queries, volume };
 }

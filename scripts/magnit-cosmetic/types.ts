@@ -82,7 +82,8 @@ export interface NotFoundProduct {
  * (до fallback) их не содержат.
  */
 export interface BarcodeMatchLine {
-  source: "barcode-list";
+  /** Источник поиска EAN. Старые строки — "barcode-list", новые — "olegon". */
+  source: "barcode-list" | "olegon";
   externalId: string;
   /**
    * Запрос, давший итоговый matched/ambiguous;

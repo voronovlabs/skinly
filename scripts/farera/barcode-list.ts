@@ -383,12 +383,13 @@ function brandCore(brand: string): string {
   return brand.replace(/\(.*?\)/g, " ").trim();
 }
 
-interface VolumeParsed {
+export interface VolumeParsed {
   n: number;
   unit: string;
 }
 
-function parseVolume(s: string | null | undefined): VolumeParsed | null {
+/** Экспортирован для scripts/farera/olegon.ts (volume-штрафы поверх scoreCandidate). */
+export function parseVolume(s: string | null | undefined): VolumeParsed | null {
   if (!s) return null;
   const m = s.match(/(\d+(?:[.,]\d+)?)\s*(мл|ml|мг|л|гр|г|g|шт)(?![а-яёa-z])/i);
   if (!m) return null;
