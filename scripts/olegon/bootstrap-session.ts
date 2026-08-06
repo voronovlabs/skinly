@@ -50,7 +50,6 @@ function looksLikeAntibot(html: string, url: string): boolean {
 async function main(): Promise<void> {
   ts(`launch Chrome (${args.headless ? "headless" : "headful"}), profile: ${path.relative(ROOT, PROFILE_DIR)}`);
   const context = await chromium.launchPersistentContext(PROFILE_DIR, {
-    channel: "chrome",
     headless: args.headless ?? false,
     viewport: { width: 1440, height: 900 },
     locale: "ru-RU",

@@ -15,6 +15,7 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { getBeautyProfileByUserId } from "@/lib/db/repositories/beauty-profile";
+import { resolveProductIdByAlias } from "@/lib/db/repositories/product-identifier";
 import {
   emptyProfile,
   inciToFact,
@@ -75,9 +76,18 @@ async function findInDb(
       prisma.product.findUnique({ where: { id: idOrBarcode }, include }),
     );
     if (byId) return byId;
-    return await timer.time("productLoad.byBarcode", () =>
+    const byBarcode = await timer.time("productLoad.byBarcode", () =>
       prisma.product.findUnique({ where: { barcode: idOrBarcode }, include }),
     );
+    if (byBarcode) return byBarcode;
+
+    // Фолбэк на alias-идентификаторы (ProductIdentifier). Выполняется только
+    // после двух промахов, поэтому обычный путь не замедляется.
+    const aliasId = await timer.time("productLoad.byAlias", () =>
+      resolveProductIdByAlias(idOrBarcode),
+    );
+    if (!aliasId) return null;
+    return await prisma.product.findUnique({ where: { id: aliasId }, include });
   } catch (e) {
     console.error("[product/page] DB lookup failed:", e);
     return null;

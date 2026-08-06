@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { resolveProductIdByAlias } from "@/lib/db/repositories/product-identifier";
 import { createCompatTimer } from "@/lib/compatibility/timing";
 import { apiError, apiJson, apiPreflight } from "@/lib/api/respond";
 
@@ -54,11 +55,21 @@ export async function GET(
     const byId = await timer.time("productLoad.byId", () =>
       prisma.product.findUnique({ where: { id: idOrBarcode }, include }),
     );
-    const product =
+    let product =
       byId ??
       (await timer.time("productLoad.byBarcode", () =>
         prisma.product.findUnique({ where: { barcode: idOrBarcode }, include }),
       ));
+
+    if (!product) {
+      // Фолбэк на alias-идентификаторы — только после двух промахов.
+      const aliasId = await timer.time("productLoad.byAlias", () =>
+        resolveProductIdByAlias(idOrBarcode),
+      );
+      if (aliasId) {
+        product = await prisma.product.findUnique({ where: { id: aliasId }, include });
+      }
+    }
 
     if (!product) {
       return apiError("not_found", "Product not found", 404);
