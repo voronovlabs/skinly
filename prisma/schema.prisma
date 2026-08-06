@@ -207,11 +207,13 @@ model Product {
   descriptionRu String?
   descriptionEn String?
 
-  /// "seed" | "openbeautyfacts" | "manual"
+  /// "seed" | "openbeautyfacts" | "manual" | "national_catalog"
+  /// | "caretobeauty" | "magnit_cosmetic" | <любой ImportSource.key>
   source        String              @default("seed")
   externalId    String?
 
   ingredients   ProductIngredient[]
+  identifiers   ProductIdentifier[]
   scans         ScanHistory[]
   favorites     Favorite[]
   reviews       ProductReview[]
@@ -221,6 +223,70 @@ model Product {
 
   @@index([brand, name])
   @@index([category])
+  /// Ключ идемпотентности импорта: один товар источника = одна строка.
+  /// Позволяет заменить read-then-write на атомарный upsert
+  /// (см. scripts/catalog-import/, docs/catalog-import-architecture.md).
+  ///
+  /// externalId = NULL (seed / manual / часть openbeautyfacts) ограничение
+  /// НЕ затрагивает: в Postgres NULL-ы в unique-индексе считаются различными,
+  /// поэтому сколько угодно строк ("seed", NULL) остаются допустимыми.
+  @@unique([source, externalId], name: "Product_source_externalId_key")
+}
+
+// ─────────────────────────── ProductIdentifier ───────────────────────────
+
+/// Тип внешнего идентификатора товара.
+enum ProductIdentifierType {
+  /// EAN-8 / UPC-12 / EAN-13 / GTIN-14 — проверяется контрольной суммой.
+  EAN
+  /// Артикул ритейлера (Магнит «Артикул», Gold Apple article) — НЕ штрихкод.
+  ARTICLE
+  /// SKU поставщика / маркетплейса.
+  SKU
+  OTHER
+}
+
+/// Дополнительные идентификаторы одного товара.
+///
+/// Зачем: у одного физического товара бывает несколько EAN (разные партии,
+/// перепаковка, региональные версии). `Product.barcode` остаётся ЕДИНСТВЕННЫМ
+/// первичным идентификатором и этой таблицей не изменяется — здесь копятся
+/// только ДОПОЛНИТЕЛЬНЫЕ значения.
+///
+/// `@@unique([type, value])` — глобальный ключ: один EAN не может указывать на
+/// два разных товара. Именно он даёт статус EAN_ALIAS_CONFLICT в импорте.
+///
+/// ВАЖНО: БД не может проверить пересечение с `Product.barcode` (это другая
+/// таблица, а триггеров в проекте нет). Проверку «alias-EAN не занят как
+/// первичный штрихкод другого товара» выполняет код записи
+/// (scripts/catalog-import/lib/identifier.ts) и preflight.
+///
+/// Заполняется ТОЛЬКО явно: файлом ручных решений или флагом с точным
+/// externalId + productId. Автоматическое добавление по fuzzy-совпадению
+/// запрещено by design.
+model ProductIdentifier {
+  id          String                @id @default(cuid())
+  productId   String
+  type        ProductIdentifierType @default(EAN)
+  /// Само значение. Для EAN — только цифры, без пробелов и дефисов.
+  value       String
+  /// Откуда пришло: "manual" | ключ ImportSource ("magnit_cosmetic") | …
+  source      String                @default("manual")
+  /// Кто подтвердил (для ручных решений) — свободная строка, не FK на User:
+  /// решение может принимать человек без аккаунта в системе.
+  confirmedBy String?
+  confirmedAt DateTime?
+  /// Обоснование решения — попадает в отчёты и аудит.
+  note        String?
+
+  product     Product               @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  @@unique([type, value])
+  @@index([productId])
+  @@index([value])
 }
 
 // ─────────────────────────── ProductReview ───────────────────────────

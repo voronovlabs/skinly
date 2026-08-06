@@ -28,6 +28,9 @@
     "magnit:barcodes": "tsx scripts/magnit-cosmetic/index.ts barcodes",
     "magnit:import": "tsx scripts/magnit-cosmetic/index.ts import",
     "olegon:session": "tsx scripts/olegon/bootstrap-session.ts",
+    "olegon:api-probe": "tsx scripts/olegon/api-probe.ts",
+    "magnit:barcodes:api": "tsx scripts/olegon-api/enrich-magnit.ts",
+    "check:olegon-api": "tsx scripts/olegon-api/enrich.check.ts",
     "smoke:olegon": "tsx scripts/farera/olegon.smoke.ts",
     "diag:magnit": "tsx scripts/magnit-cosmetic/diag-clean-profile.ts",
     "smoke:magnit": "tsx scripts/magnit-cosmetic/smoke-playwright.ts",
@@ -53,7 +56,11 @@
     "audit:ingredient-duplicates": "tsx scripts/audit-ingredient-duplicates.ts",
     "audit:product-images:size": "tsx scripts/audit-product-image-sizes.ts",
     "migrate:product-images": "tsx scripts/migrate-product-images.ts",
-    "merge:ingredient-duplicates": "tsx scripts/merge-ingredient-duplicates.ts"
+    "merge:ingredient-duplicates": "tsx scripts/merge-ingredient-duplicates.ts",
+    "catalog:preflight": "tsx scripts/catalog-import/preflight.ts",
+    "catalog:import": "tsx scripts/catalog-import/index.ts",
+    "catalog:alias-preflight": "tsx scripts/catalog-import/alias-preflight.ts",
+    "smoke:ean-lock": "tsx scripts/catalog-import/ean-lock.smoke.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.2.1",
