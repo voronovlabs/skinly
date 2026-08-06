@@ -582,7 +582,34 @@ async function live(): Promise<void> {
 
 async function main(): Promise<void> {
   console.log("[smoke-assistant-gateway]");
+
+  const envKeys = [
+    "ASSISTANT_MAIN_PROVIDER",
+    "ASSISTANT_MAIN_MODEL",
+    "ASSISTANT_SMALL_PROVIDER",
+    "ASSISTANT_SMALL_MODEL",
+    "ASSISTANT_FALLBACK_PROVIDER",
+    "ASSISTANT_FALLBACK_MODEL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_COMPATIBLE_API_KEY",
+    "OPENAI_COMPATIBLE_BASE_URL",
+    "ASSISTANT_MODEL_FIRST_TOKEN_TIMEOUT_MS",
+    "ASSISTANT_MODEL_TOTAL_TIMEOUT_MS",
+  ] as const;
+
+  const originalEnv = Object.fromEntries(
+    envKeys.map((key) => [key, process.env[key]]),
+  ) as Record<(typeof envKeys)[number], string | undefined>;
+
   await offline();
+
+  for (const key of envKeys) {
+    const value = originalEnv[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+
   await live();
   console.log(`\n[smoke-assistant-gateway] passed=${passed} failed=${failed}`);
   if (failed > 0) process.exitCode = 1;
