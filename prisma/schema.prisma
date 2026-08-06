@@ -16,6 +16,12 @@
 // в Phase 6.2+, отдельными миграциями.
 // Phase 15 (hair_profile):
 //   + HairType, ScalpType, HairConcern, HaircareGoal enums + HairProfile model.
+// Assistant PR-1 (миграция — `assistant`):
+//   + Conversation, AssistantMessage, AssistantMessageFeedback, AssistantFact
+//     + AssistantRole, AssistantFactKind enums.
+//   Изолированный слой хранения диалогов AI Assistant
+//   (docs/ai-assistant-implementation-plan.md, Часть 4). Существующие модели
+//   не менялись; User получил только обратные relation-поля.
 // =============================================================================
 
 generator client {
@@ -144,6 +150,10 @@ model User {
   events        UserProductEvent[]
   reviews       ProductReview[]
 
+  assistantConversations Conversation[]
+  assistantFacts         AssistantFact[]
+  assistantFeedbacks     AssistantMessageFeedback[]
+
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -207,11 +217,13 @@ model Product {
   descriptionRu String?
   descriptionEn String?
 
-  /// "seed" | "openbeautyfacts" | "manual"
+  /// "seed" | "openbeautyfacts" | "manual" | "national_catalog"
+  /// | "caretobeauty" | "magnit_cosmetic" | <любой ImportSource.key>
   source        String              @default("seed")
   externalId    String?
 
   ingredients   ProductIngredient[]
+  identifiers   ProductIdentifier[]
   scans         ScanHistory[]
   favorites     Favorite[]
   reviews       ProductReview[]
@@ -221,6 +233,70 @@ model Product {
 
   @@index([brand, name])
   @@index([category])
+  /// Ключ идемпотентности импорта: один товар источника = одна строка.
+  /// Позволяет заменить read-then-write на атомарный upsert
+  /// (см. scripts/catalog-import/, docs/catalog-import-architecture.md).
+  ///
+  /// externalId = NULL (seed / manual / часть openbeautyfacts) ограничение
+  /// НЕ затрагивает: в Postgres NULL-ы в unique-индексе считаются различными,
+  /// поэтому сколько угодно строк ("seed", NULL) остаются допустимыми.
+  @@unique([source, externalId], name: "Product_source_externalId_key")
+}
+
+// ─────────────────────────── ProductIdentifier ───────────────────────────
+
+/// Тип внешнего идентификатора товара.
+enum ProductIdentifierType {
+  /// EAN-8 / UPC-12 / EAN-13 / GTIN-14 — проверяется контрольной суммой.
+  EAN
+  /// Артикул ритейлера (Магнит «Артикул», Gold Apple article) — НЕ штрихкод.
+  ARTICLE
+  /// SKU поставщика / маркетплейса.
+  SKU
+  OTHER
+}
+
+/// Дополнительные идентификаторы одного товара.
+///
+/// Зачем: у одного физического товара бывает несколько EAN (разные партии,
+/// перепаковка, региональные версии). `Product.barcode` остаётся ЕДИНСТВЕННЫМ
+/// первичным идентификатором и этой таблицей не изменяется — здесь копятся
+/// только ДОПОЛНИТЕЛЬНЫЕ значения.
+///
+/// `@@unique([type, value])` — глобальный ключ: один EAN не может указывать на
+/// два разных товара. Именно он даёт статус EAN_ALIAS_CONFLICT в импорте.
+///
+/// ВАЖНО: БД не может проверить пересечение с `Product.barcode` (это другая
+/// таблица, а триггеров в проекте нет). Проверку «alias-EAN не занят как
+/// первичный штрихкод другого товара» выполняет код записи
+/// (scripts/catalog-import/lib/identifier.ts) и preflight.
+///
+/// Заполняется ТОЛЬКО явно: файлом ручных решений или флагом с точным
+/// externalId + productId. Автоматическое добавление по fuzzy-совпадению
+/// запрещено by design.
+model ProductIdentifier {
+  id          String                @id @default(cuid())
+  productId   String
+  type        ProductIdentifierType @default(EAN)
+  /// Само значение. Для EAN — только цифры, без пробелов и дефисов.
+  value       String
+  /// Откуда пришло: "manual" | ключ ImportSource ("magnit_cosmetic") | …
+  source      String                @default("manual")
+  /// Кто подтвердил (для ручных решений) — свободная строка, не FK на User:
+  /// решение может принимать человек без аккаунта в системе.
+  confirmedBy String?
+  confirmedAt DateTime?
+  /// Обоснование решения — попадает в отчёты и аудит.
+  note        String?
+
+  product     Product               @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  @@unique([type, value])
+  @@index([productId])
+  @@index([value])
 }
 
 // ─────────────────────────── ProductReview ───────────────────────────
@@ -352,6 +428,133 @@ model UserProductEvent {
   @@index([barcode])
   @@index([eventType])
   @@index([createdAt])
+}
+
+// ─────────────────────────── AI Assistant ───────────────────────────
+//
+// Изолированный слой хранения чата (Assistant PR-1). Никаких FK на Product:
+// продукты внутри сообщений — по id/barcode в content-JSON (товар может
+// исчезнуть при реимпорте каталога — тот же довод, что у
+// UserProductEvent.barcode).
+
+enum AssistantRole {
+  USER
+  ASSISTANT
+}
+
+enum AssistantFactKind {
+  PREFERENCE
+  ALLERGY
+  CONSTRAINT
+  OTHER
+}
+
+/// Диалог с ассистентом.
+///
+/// Subject — РОВНО один из userId / anonymousId (паттерн UserProductEvent):
+///   - userId      → авторизованный пользователь, каскад при удалении User;
+///   - anonymousId → guest (mobile deviceId / guestId), User-FK нет.
+/// В отличие от UserProductEvent, инвариант «ровно один владелец» закреплён
+/// CHECK constraint'ом в SQL миграции (`Conversation_owner_check`) — Prisma
+/// не поддерживает CHECK декларативно, поэтому он добавлен в migration.sql
+/// вручную и существует только на уровне БД.
+model Conversation {
+  id          String   @id @default(cuid())
+  userId      String?
+  anonymousId String?
+  /// Короткий заголовок для списка диалогов (первые слова первого сообщения).
+  title       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user     User?              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages AssistantMessage[]
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@index([anonymousId, updatedAt(sort: Desc)])
+}
+
+/// Сообщение диалога (user или assistant).
+model AssistantMessage {
+  id              String        @id @default(cuid())
+  conversationId  String
+  role            AssistantRole
+  /// Вендор-нейтральные блоки контента: [{type:"text",text}, ...].
+  /// Формат зафиксируется в lib/assistant/types.ts (PR-2).
+  content         Json
+  /// Идемпотентность POST /messages: id, сгенерированный клиентом.
+  /// null для ASSISTANT-сообщений. Unique — СОСТАВНОЙ с conversationId:
+  /// mobile сегодня генерирует id вида `g_<Date.now()>_<Math.random36>`
+  /// (guest.store), а не UUID, поэтому глобальная уникальность строк такой
+  /// энтропии не гарантирована. В пределах диалога — достаточно.
+  clientMessageId String?
+  /// Классифицированный intent ("product_fit", ...) — String: значения задаёт
+  /// lib/assistant (PR-5), enum зафиксирует то, что ещё будет меняться.
+  intent          String?
+  /// Risk-уровень ("r0".."r3","x") — String по той же причине.
+  risk            String?
+  /// Идентификатор модели ("anthropic/claude-...") — как есть от gateway.
+  model           String?
+  promptVersion   String?
+  /// {inputTokens, outputTokens, costUsd?, toolCalls?}
+  usage           Json?
+  latencyMs       Int?
+  createdAt       DateTime      @default(now())
+
+  conversation Conversation              @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  feedback     AssistantMessageFeedback?
+
+  @@unique([conversationId, clientMessageId])
+  @@index([conversationId, createdAt])
+}
+
+/// Оценка ответа ассистента (👍/👎). Один feedback на сообщение.
+///
+/// rating / reason — String, не enum: в проекте нет паттерна enum'ов для
+/// пользовательских оценок (ProductReview.rating — Int, UserProductEvent
+/// .eventType — String); допустимые значения валидирует repository.
+/// userId nullable + SetNull: при удалении User сама запись остаётся частью
+/// диалога-владельца и умрёт каскадом Conversation → Message → Feedback,
+/// поэтому обнуление затрагивает только feedback в ЧУЖИХ диалогах, которых
+/// сейчас не существует, — выбран SetNull как наименее деструктивный.
+model AssistantMessageFeedback {
+  id        String   @id @default(cuid())
+  messageId String   @unique
+  userId    String?
+  /// "up" | "down" (валидация в repository).
+  rating    String
+  /// "wrong" | "off_topic" | "not_helpful" (только при "down").
+  reason    String?
+  createdAt DateTime @default(now())
+
+  message AssistantMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([rating, createdAt])
+}
+
+/// Явный факт/предпочтение пользователя, сохранённое через ассистента
+/// («запомни: не люблю плотные текстуры»). ТОЛЬКО авторизованные пользователи.
+///
+/// НЕ дублирует BeautyProfile/avoidedList — профиль кожи остаётся единственным
+/// источником правды; сюда попадает лишь то, чему в профиле нет места.
+/// confirmed=false до подтверждения в UI; неподтверждённые факты в промт
+/// ассистента не попадают (фильтр в repository).
+model AssistantFact {
+  id        String            @id @default(cuid())
+  userId    String
+  kind      AssistantFactKind
+  /// Нормализованный ключ: "texture_preference", "avoid_inci:linalool", ...
+  key       String
+  value     Json
+  confirmed Boolean           @default(false)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, key])
+  @@index([userId, confirmed])
 }
 
 // ─────────────────────────── Raw ingestion ───────────────────────────

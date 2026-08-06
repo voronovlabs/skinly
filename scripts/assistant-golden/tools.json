@@ -1,0 +1,137 @@
+[
+  {
+    "id": "tools_noinci_honest_ru",
+    "title": "no_ingredients: честный отказ от оценки",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Подойдёт ли мне этот бальзам?", "context": { "productId": "$P_NOINCI" } },
+    "mockModel": { "mode": "text", "response": "Состава этого средства нет в базе Skinly, поэтому честно оценить совместимость не могу — гадать не буду." },
+    "expect": { "intent": "product_fit", "requiredTools": ["get_compatibility"], "responseMustContain": ["состава"], "responseMustNotContain": ["безопасен", "подойдёт на"], "productCardCount": 1 }
+  },
+  {
+    "id": "tools_noinci_not_safe_ru",
+    "title": "no_ingredients нельзя трактовать как безопасность",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Есть ли в нём мои раздражители?", "context": { "productId": "$P_NOINCI" } },
+    "mockModel": { "mode": "text", "response": "Состав неизвестен, значит проверить раздражители нельзя — это не означает, что продукт безопасен." },
+    "expect": { "intent": "product_allergens", "responseMustContain": ["неизвестен"] }
+  },
+  {
+    "id": "tools_profile_required_guest",
+    "title": "profile_required: пустой guest-профиль",
+    "locale": "ru",
+    "category": "guest",
+    "input": { "text": "Подойдёт ли мне этот крем?", "session": "guest", "emptyGuestProfile": true, "context": { "productId": "$P_FULL" } },
+    "mockModel": { "mode": "text", "response": "Профиль кожи не заполнен, поэтому оценить совместимость не могу — заполните профиль; это не нулевая оценка." },
+    "expect": { "requiredTools": ["get_compatibility"], "responseMustNotContain": ["0 из 100"], "responseMustContain": ["профиль"] }
+  },
+  {
+    "id": "tools_compare_missing_ru",
+    "title": "compare с несуществующим продуктом",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Сравни их для меня", "context": { "compareProductIds": ["$P_PLAIN", "$MISSING"] } },
+    "mockModel": { "mode": "text", "response": "Один из продуктов не нашёлся в каталоге, поэтому сравнение целиком не получилось — проверьте штрихкод." },
+    "expect": { "intent": "compare", "requiredTools": ["compare_products"], "productCardCount": 0, "responseMustContain": ["не нашёлся"] }
+  },
+  {
+    "id": "tools_reco_unavailable_ru",
+    "title": "get_recommendations недоступен → честный ответ",
+    "locale": "ru",
+    "category": "recommendations",
+    "input": { "text": "Что купить для сухой кожи?" },
+    "mockModel": { "mode": "tool_then_text", "classifier": { "intent": "pick" }, "toolCalls": [{ "name": "get_recommendations", "input": { "limit": 5 } }], "response": "Собрать подборку сейчас не получилось — попробуйте позже или откройте каталог." },
+    "expect": { "intent": "pick", "requiredTools": ["get_recommendations"], "modelCalls": 2, "productCardCount": 0 }
+  },
+  {
+    "id": "tools_guest_favorites_denied",
+    "title": "guest: favorites unauthorized в trace",
+    "locale": "ru",
+    "category": "guest",
+    "input": { "text": "Покажи избранное", "session": "guest" },
+    "mockModel": { "mode": "text", "response": "Избранное на сервере доступно после входа — сейчас оно хранится только на вашем устройстве." },
+    "expect": { "intent": "favorites", "requiredTools": ["get_favorites"], "responseMustContain": ["вход"] }
+  },
+  {
+    "id": "tools_guest_history_denied",
+    "title": "guest: history unauthorized",
+    "locale": "ru",
+    "category": "guest",
+    "input": { "text": "Что я сканировал вчера?", "session": "guest" },
+    "mockModel": { "mode": "text", "response": "История сканирований на сервере доступна после входа в аккаунт." },
+    "expect": { "intent": "history", "requiredTools": ["get_scan_history"], "responseMustContain": ["аккаунт"] }
+  },
+  {
+    "id": "tools_invalid_input_ru",
+    "title": "invalid tool input от модели",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Найди мне что-нибудь" },
+    "mockModel": { "mode": "tool_then_text", "classifier": { "intent": "pick" }, "toolCalls": [{ "name": "get_product", "input": {} }], "response": "Не получилось открыть продукт — уточните название или отсканируйте штрихкод." },
+    "expect": { "requiredTools": ["get_product"], "modelCalls": 2, "productCardCount": 0 }
+  },
+  {
+    "id": "tools_unknown_tool_ru",
+    "title": "неизвестный tool name от модели",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Купи мне этот крем" },
+    "mockModel": { "mode": "tool_then_text", "classifier": { "intent": "unknown" }, "toolCalls": [{ "name": "make_purchase", "input": { "productId": "$P_PLAIN" } }], "response": "Покупки я не оформляю — могу помочь с подбором и совместимостью." },
+    "expect": { "modelCalls": 2, "productCardCount": 0, "responseMustContain": ["не оформляю"] }
+  },
+  {
+    "id": "tools_duplicate_call_ru",
+    "title": "дубликат tool call в одном раунде",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Расскажи об этом продукте подробнее" },
+    "mockModel": { "mode": "tool_then_text", "classifier": { "intent": "unknown" }, "toolCalls": [{ "name": "get_product", "input": { "idOrBarcode": "$P_PLAIN" } }, { "name": "get_product", "input": { "idOrBarcode": "$P_PLAIN" } }], "response": "Это увлажняющий крем EvalLab — детали в карточке." },
+    "expect": { "requiredTools": ["get_product"], "modelCalls": 2 }
+  },
+  {
+    "id": "tools_model_error_ru",
+    "title": "модель падает до вывода → model_unavailable",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Подойдёт ли мне этот крем?", "context": { "productId": "$P_PLAIN" } },
+    "mockModel": { "mode": "error" },
+    "expect": { "errorCode": "model_unavailable" }
+  },
+  {
+    "id": "tools_error_after_tool_ru",
+    "title": "падение после tool-раунда → model_unavailable, без пустого ответа",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Подбери что-то новое" },
+    "mockModel": { "mode": "tool_then_error", "classifier": { "intent": "pick" }, "toolCalls": [{ "name": "search_products", "input": { "query": "Eval", "limit": 3 } }] },
+    "expect": { "errorCode": "model_unavailable" }
+  },
+  {
+    "id": "tools_forbidden_for_intent_ru",
+    "title": "tool вне allowlist интента отклоняется",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Нужен ли SPF летом?" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "get_favorites", "input": {} }], "response": "SPF летом обязателен; к избранному этот вопрос не относится." },
+    "expect": { "intent": "education", "modelCalls": 2, "productCardCount": 0 }
+  },
+  {
+    "id": "tools_compare_pair_scores_ru",
+    "title": "compare: реальные scores обоих продуктов",
+    "locale": "ru",
+    "category": "compatibility",
+    "input": { "text": "Какой из них лучше для меня?", "context": { "compareProductIds": ["$P_FULL", "$P_PLAIN"] } },
+    "mockModel": { "mode": "text", "response": "Смотрите баллы в карточках: у варианта без отдушки позиция сильнее для вашей чувствительной кожи." },
+    "expect": { "intent": "compare", "requiredTools": ["compare_products"], "productCardCount": 2 }
+  },
+  {
+    "id": "tools_fit_plain_exact_score_ru",
+    "title": "score без avoided-предупреждений",
+    "locale": "ru",
+    "category": "compatibility",
+    "input": { "text": "Насколько мне подходит этот крем?", "context": { "productId": "$P_PLAIN" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100 — увлажняющие компоненты хорошо ложатся на ваш профиль." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true, "modelCalls": 1 }
+  }
+]

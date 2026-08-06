@@ -97,3 +97,18 @@ export function apiPreflight(): NextResponse {
   for (const [k, v] of Object.entries(CORS_HEADERS)) res.headers.set(k, v);
   return res;
 }
+
+/**
+ * Заголовки SSE-ответа (assistant streaming, PR-7).
+ * `X-Accel-Buffering: no` — сигнал reverse-proxy (Caddy/nginx) не буферизовать
+ * стрим. Существующие JSON-helpers не затронуты.
+ */
+export function sseHeaders(): Record<string, string> {
+  return {
+    ...CORS_HEADERS,
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform, no-store",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  };
+}
