@@ -21,6 +21,7 @@ import {
 import { PICK_POOL_SIZE, PICK_SHOWN_COUNT } from "@/lib/assistant/config";
 import { postGuardAssistantResponse } from "@/lib/assistant/guard/post";
 import { buildTraceCards, mergeProductCards } from "@/lib/assistant/orchestrator";
+import { classifyAssistantMessage } from "@/lib/assistant/intents";
 
 let passed = 0;
 let failed = 0;
@@ -323,6 +324,45 @@ async function main(): Promise<void> {
   check(
     "12. merge: dedupe по productId и cap 4",
     new Set(ids).size === ids.length && ids.length <= 4 && ids[0] === "prod-2",
+  );
+
+  /* 13. Стартовые подсказки мобильного чата → поддержанный pick-сценарий.
+   * Классификатор-DI бросает: intent обязан определиться HEURISTIC'ой,
+   * без small-модели; категория — детерминированным словарём. */
+  const throwingClassifier = async (): Promise<never> => {
+    throw new Error("classifier must not be called for start prompts");
+  };
+  const startPrompts: Array<[string, string]> = [
+    ["Подбери увлажняющий крем", "MOISTURIZER"],
+    ["Подбери сыворотку", "SERUM"],
+    ["Подбери очищающее средство", "CLEANSER"],
+  ];
+  let promptsOk = true;
+  for (const [label, expectedCategory] of startPrompts) {
+    const cls = await classifyAssistantMessage({ text: label }, throwingClassifier);
+    if (
+      cls.intent !== "pick" ||
+      cls.source !== "heuristic" ||
+      detectPickCategory(label) !== expectedCategory
+    ) {
+      promptsOk = false;
+      console.error(
+        `    prompt "${label}": intent=${cls.intent} source=${cls.source} category=${detectPickCategory(label)}`,
+      );
+    }
+  }
+  check(
+    "13. каждая стартовая «Подбери …» → heuristic pick + категория pipeline",
+    promptsOk,
+  );
+  const ingredientPrompt = await classifyAssistantMessage(
+    { text: "Что такое ниацинамид и кому он подходит?" },
+    throwingClassifier,
+  );
+  check(
+    "13b. каталожная подсказка про ниацинамид → heuristic ingredient_info",
+    ingredientPrompt.intent === "ingredient_info" &&
+      ingredientPrompt.source === "heuristic",
   );
 
   console.log(`\n[smoke-assistant-pick] passed=${passed} failed=${failed}`);

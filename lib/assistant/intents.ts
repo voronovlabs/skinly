@@ -107,6 +107,16 @@ const HEURISTICS: readonly HeuristicRule[] = [
     pattern: /^запомни[,: ]|remember that/,
   },
   {
+    // Стартовые подсказки мобильного чата («Подбери сыворотку» и т.п.):
+    // категорийный подбор обязан детерминированно попадать в intent pick
+    // (deterministic pick-pipeline), не завися от доступности small-модели.
+    intent: "pick",
+    reason: "category_pick_request",
+    confidence: 0.85,
+    pattern:
+      /(подбери|подобрать|посоветуй|порекомендуй|recommend|suggest).{0,40}(крем|сыворотк|очища|умыван|тоник|эссенц|санскрин|spf|солнцезащит|маск|пилинг|скраб|мист|масл|для губ|serum|moisturi|cleanser|sunscreen)/,
+  },
+  {
     intent: "ingredient_info",
     reason: "ingredient_question",
     confidence: 0.8,
