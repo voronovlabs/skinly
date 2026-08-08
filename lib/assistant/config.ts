@@ -31,6 +31,17 @@ export const MAX_TOOL_CALLS_PER_ROUND = 5;
 /** Размер чанка text_delta при выдаче буферизованного текста. */
 export const TEXT_DELTA_CHUNK_CHARS = 400;
 
+/* ─────────── Deterministic pick-pipeline (intent `pick`) ─────────── */
+
+/** Пул кандидатов категории из каталога (listProducts) для intent pick. */
+export const PICK_POOL_SIZE = 30;
+
+/** Сколько лучших кандидатов показывается пользователю (карточки + prompt). */
+export const PICK_SHOWN_COUNT = 3;
+
+/** Параллельность compatibility-оценок пула (DB-friendly). */
+export const PICK_COMPAT_CONCURRENCY = 8;
+
 /** Окно rate limit. */
 export const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 

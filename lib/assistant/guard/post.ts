@@ -71,9 +71,16 @@ function compareItems(
 ): Array<{ name?: unknown; score?: unknown; verdict?: unknown }> {
   const out: Array<{ name?: unknown; score?: unknown; verdict?: unknown }> = [];
   for (const t of trace) {
-    if (t.name !== "compare_products" || !t.ok || !t.data) continue;
-    const items = (t.data as { items?: unknown }).items;
-    if (Array.isArray(items)) out.push(...(items as typeof out));
+    if (!t.ok || !t.data) continue;
+    if (t.name === "compare_products") {
+      const items = (t.data as { items?: unknown }).items;
+      if (Array.isArray(items)) out.push(...(items as typeof out));
+    } else if (t.name === "pick_products") {
+      // Deterministic pick-pipeline: score/verdict финалистов — из engine,
+      // модель имеет право их цитировать (та же семантика, что compare).
+      const shown = (t.data as { shown?: unknown }).shown;
+      if (Array.isArray(shown)) out.push(...(shown as typeof out));
+    }
   }
   return out;
 }
@@ -113,10 +120,13 @@ function knownProductNames(trace: AssistantToolTraceEntry[]): string[] {
       name?: unknown;
       product?: { name?: unknown };
       items?: Array<{ name?: unknown }>;
+      shown?: Array<{ name?: unknown }>;
     };
     push(d.name);
     push(d.product?.name);
     if (Array.isArray(d.items)) for (const i of d.items) push(i.name);
+    // pick_products (deterministic pick-pipeline): финалисты в shown[].
+    if (Array.isArray(d.shown)) for (const i of d.shown) push(i.name);
   }
   return names;
 }
