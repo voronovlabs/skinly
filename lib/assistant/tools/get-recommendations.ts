@@ -1,4 +1,5 @@
 import { getRecommendations } from "@/lib/recommendations/service";
+import { prisma } from "@/lib/prisma";
 import { defineAssistantTool, toolError, toolOk } from "./types";
 import {
   assertNoUnknownKeys,
@@ -40,6 +41,8 @@ interface GetRecommendationsInput {
 export interface GetRecommendationsOutput {
   mode: "seed" | "profile";
   items: Array<{
+    /** Каталожный Product.id; null — товара нет в каталоге (только в DM). */
+    productId: string | null;
     barcode: string;
     name: string;
     brand: string;
@@ -120,9 +123,21 @@ export const getRecommendationsTool = defineAssistantTool<
           : null,
     });
 
+    // Настоящие каталожные productId для structured product_card / navigation:
+    // сервис отдаёт только barcode (DM-витрина), id резолвится батчем.
+    const idByBarcode = new Map<string, string>();
+    if (items.length > 0) {
+      const rows = await prisma.product.findMany({
+        where: { barcode: { in: items.map((r) => r.barcode) } },
+        select: { id: true, barcode: true },
+      });
+      for (const row of rows) idByBarcode.set(row.barcode, row.id);
+    }
+
     return toolOk({
       mode: seedBarcode ? ("seed" as const) : ("profile" as const),
       items: items.map((r) => ({
+        productId: idByBarcode.get(r.barcode) ?? null,
         barcode: r.barcode,
         name: r.name,
         brand: r.brand,

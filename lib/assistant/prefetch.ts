@@ -9,6 +9,12 @@ import { executeAssistantTool, listAssistantToolsForContext } from "./tools/regi
 import type { AssistantToolTraceEntry } from "./guard/post";
 import type { AssistantPromptToolResult } from "./prompts/build";
 import { MAX_COMPARE_PRODUCTS } from "./config";
+import {
+  detectPickCategory,
+  PICK_TRACE_NAME,
+  pickUnavailablePromptResults,
+  runPickPipeline,
+} from "./pick";
 
 /**
  * Deterministic prefetch (Assistant PR-6). ⚠️ SERVER-ONLY.
@@ -128,10 +134,14 @@ export async function runAssistantPrefetch(
   intent: AssistantIntent,
   chatContext: AssistantChatContext | undefined,
   toolCtx: AssistantToolContext,
+  /** Текст пользователя: детерминированное определение категории для pick. */
+  userText?: string,
 ): Promise<AssistantPrefetchResult> {
   const collector: Collector = { trace: [], prompt: [] };
   const cards: AssistantMessageBlock[] = [];
   const productId = chatContext?.productId;
+  /** pick-pipeline отработал с непустым пулом → tool-loop не нужен. */
+  let deterministicPick = false;
 
   const compatCard = (
     product: unknown,
@@ -197,6 +207,46 @@ export async function runAssistantPrefetch(
     }
     case "pick": {
       await call(collector, toolCtx, "get_user_profile", {});
+      // Deterministic candidate pool: категорию определяет словарь (не LLM),
+      // пул строит каталожный слой, ранжирует compatibility engine. LLM
+      // получает готовых финалистов + coverage и только объясняет выбор.
+      const category = userText ? detectPickCategory(userText) : null;
+      if (category) {
+        try {
+          const pick = await runPickPipeline(toolCtx, category);
+          collector.trace.push(pick.trace);
+          collector.prompt.push(...pick.promptResults);
+          cards.push(...pick.cards);
+          deterministicPick = pick.data.poolSize > 0;
+          // Диагностика recommendation flow (ASSISTANT_TIMING=1; без ПДн).
+          toolCtx.timer?.note(
+            `pick category=${category} candidates=${pick.data.poolSize} ` +
+              `compatible=${pick.data.compatibilityChecked} good=${pick.data.goodOrBetter} ` +
+              `shown=${pick.data.shown.length} complete=${pick.data.poolComplete} ` +
+              `coverage=${pick.data.coverage}`,
+          );
+        } catch {
+          if (toolCtx.signal?.aborted) throw new PrefetchAbortedError();
+          // Pipeline упал → LLM tools-fallback, но с явным запретом вывода
+          // «товаров нет» (каталог не был проверен).
+          collector.trace.push({ name: PICK_TRACE_NAME, ok: false });
+          collector.prompt.push(...pickUnavailablePromptResults());
+          toolCtx.timer?.note(`pick category=${category} pipeline=unavailable`);
+        }
+      } else {
+        // Категория из текста не распознана: остаётся tools-путь, но модель
+        // предупреждена, что search — частичная выборка каталога.
+        collector.prompt.push({
+          name: "candidate_coverage",
+          ok: true,
+          data: {
+            note:
+              "Any search_products result is a PARTIAL view of the catalog, not the full assortment. " +
+              "Prefer search_products with a category filter over free-text queries when picking products. " +
+              "NEVER claim that no suitable products exist based on a search; say which checked options did not fit and offer to look further.",
+          },
+        });
+      }
       break;
     }
     case "combination": {
@@ -250,12 +300,14 @@ export async function runAssistantPrefetch(
   }
 
   // Allowlist для tool-loop: intent-таблица ∩ доступные сессии tools.
+  // Детерминированный pick с непустым пулом: tools модели не нужны — выбор
+  // уже сделан, LLM только объясняет (никакого повторного поиска).
   const sessionToolNames = new Set(
     listAssistantToolsForContext(toolCtx).map((t) => t.name),
   );
-  const availableTools = TOOL_ALLOWLIST[intent].filter((t) =>
-    sessionToolNames.has(t),
-  );
+  const availableTools = deterministicPick
+    ? []
+    : TOOL_ALLOWLIST[intent].filter((t) => sessionToolNames.has(t));
 
   return {
     toolTrace: collector.trace,

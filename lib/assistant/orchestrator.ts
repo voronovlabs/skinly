@@ -166,6 +166,125 @@ function savedAllergyFact(
   });
 }
 
+/* ─────────── Structural product cards из tool trace ───────────
+ * Карточки строятся ТОЛЬКО из structured tool-результатов (настоящие
+ * productId из каталога) — никогда из текста LLM. Правила:
+ *   get_product        → карточка продукта;
+ *   compare_products   → карточки items (+score/verdict engine);
+ *   get_recommendations→ карточки items с ненулевым productId;
+ *   search_products    → карточка ТОЛЬКО если продукт реально рассматривался
+ *                        как кандидат: для него есть успешный
+ *                        get_compatibility (join по product.id).
+ */
+
+const MAX_TRACE_CARDS = 4;
+
+type ProductCardBlockT = Extract<AssistantMessageBlock, { type: "product_card" }>;
+
+function traceCard(args: Record<string, unknown>): ProductCardBlockT | null {
+  if (typeof args.id !== "string" || !args.id.trim()) return null;
+  if (typeof args.name !== "string" || !args.name.trim()) return null;
+  const card: ProductCardBlockT = {
+    type: "product_card",
+    productId: args.id,
+    barcode: typeof args.barcode === "string" ? args.barcode : null,
+    name: args.name,
+    brand: typeof args.brand === "string" ? args.brand : null,
+    imageUrl: typeof args.imageUrl === "string" ? args.imageUrl : null,
+  };
+  if (typeof args.score === "number" && typeof args.verdict === "string") {
+    card.compatibility = { score: args.score, verdict: args.verdict };
+  }
+  return card;
+}
+
+export function buildTraceCards(
+  toolTrace: Array<{ name: string; ok: boolean; data?: unknown }>,
+): ProductCardBlockT[] {
+  const out: ProductCardBlockT[] = [];
+  // Успешные compatibility-оценки: product.id → {score, verdict}.
+  const compatById = new Map<string, { score: number; verdict: string }>();
+  for (const t of toolTrace) {
+    if (t.name !== "get_compatibility" || !t.ok || !t.data) continue;
+    const d = t.data as {
+      product?: { id?: unknown };
+      score?: unknown;
+      verdict?: unknown;
+    };
+    if (
+      typeof d.product?.id === "string" &&
+      typeof d.score === "number" &&
+      typeof d.verdict === "string"
+    ) {
+      compatById.set(d.product.id, { score: d.score, verdict: d.verdict });
+    }
+  }
+
+  for (const t of toolTrace) {
+    if (!t.ok || !t.data) continue;
+    if (t.name === "get_product") {
+      const d = t.data as Record<string, unknown>;
+      const compat = typeof d.id === "string" ? compatById.get(d.id) : undefined;
+      const card = traceCard({ ...d, ...compat });
+      if (card) out.push(card);
+    } else if (t.name === "compare_products") {
+      const items = (t.data as { items?: unknown }).items;
+      if (!Array.isArray(items)) continue;
+      for (const item of items as Array<Record<string, unknown>>) {
+        const card = traceCard(item);
+        if (card) out.push(card);
+      }
+    } else if (t.name === "get_recommendations") {
+      const items = (t.data as { items?: unknown }).items;
+      if (!Array.isArray(items)) continue;
+      for (const item of items as Array<Record<string, unknown>>) {
+        const card = traceCard({
+          id: item.productId,
+          name: item.name,
+          brand: item.brand,
+          barcode: item.barcode,
+          imageUrl: item.imageUrl,
+          score: item.compatibilityScore,
+          verdict: undefined, // verdict сервис не отдаёт; score без verdict не пишем
+        });
+        if (card) out.push(card);
+      }
+    } else if (t.name === "search_products") {
+      const items = (t.data as { items?: unknown }).items;
+      if (!Array.isArray(items)) continue;
+      for (const item of items as Array<Record<string, unknown>>) {
+        // Только реально проверенные кандидаты (есть engine-оценка).
+        const compat =
+          typeof item.id === "string" ? compatById.get(item.id) : undefined;
+        if (!compat) continue;
+        const card = traceCard({ ...item, ...compat });
+        if (card) out.push(card);
+      }
+    }
+  }
+  return out;
+}
+
+/** prefetch-карточки первыми; dedupe по productId; общий cap. */
+export function mergeProductCards(
+  prefetchCards: AssistantMessageBlock[],
+  traceCards: ProductCardBlockT[],
+): AssistantMessageBlock[] {
+  const seen = new Set<string>();
+  const out: AssistantMessageBlock[] = [];
+  for (const c of [...prefetchCards, ...traceCards]) {
+    if (c.type !== "product_card") {
+      out.push(c);
+      continue;
+    }
+    if (seen.has(c.productId)) continue;
+    if (seen.size >= MAX_TRACE_CARDS) continue;
+    seen.add(c.productId);
+    out.push(c);
+  }
+  return out;
+}
+
 /* ─────────── Structural actions ─────────── */
 
 function buildActionsBlock(
@@ -303,7 +422,7 @@ export async function* runAssistant(
       timer,
     };
     const prefetch = await timer.time("prefetch", () =>
-      runAssistantPrefetch(classification.intent, input.context, toolCtx),
+      runAssistantPrefetch(classification.intent, input.context, toolCtx, text),
     );
     for (const t of prefetch.toolTrace) {
       yield { type: "tool_status", tool: t.name, status: t.ok ? "done" : "error" };
@@ -407,14 +526,20 @@ export async function* runAssistant(
     }
 
     // ── Blocks: проверенный текст + структурные карточки/actions ──
+    // Карточки: prefetch (deterministic пайплайны) + tool-loop результаты,
+    // которыми модель реально пользовалась (см. buildTraceCards). productId
+    // всегда из structured tool-данных, никогда из текста LLM.
     const confirmFactBlocks = verdict.ok ? buildConfirmFactBlocks(fullTrace) : [];
+    const productCards = verdict.ok
+      ? mergeProductCards(prefetch.cards, buildTraceCards(loop.toolTrace))
+      : [];
     const blocks: AssistantMessageBlock[] = [
       { type: "text", text: finalText },
-      ...(verdict.ok ? prefetch.cards : []),
+      ...productCards,
       ...confirmFactBlocks,
     ];
     let actionsBlock = verdict.ok
-      ? buildActionsBlock(prefetch.cards, fullTrace)
+      ? buildActionsBlock(productCards, fullTrace)
       : null;
     // allergy-факт: рекомендация открыть профиль (сам профиль НЕ меняется).
     if (verdict.ok && savedAllergyFact(fullTrace)) {
