@@ -19,6 +19,10 @@ import {
 } from "@/lib/assistant/config";
 import { checkAssistantRateLimit } from "@/lib/assistant/rate-limit";
 import {
+  getAssistantDailyQuota,
+  logAssistantDailyLimitHit,
+} from "@/lib/assistant/daily-quota";
+import {
   runAssistant,
   type RunAssistantDeps,
   type RunAssistantInput,
@@ -229,19 +233,37 @@ export async function POST(
     if ("error" in parsed) return validation(parsed.error);
     const locale = resolveLocale(parsed.locale, req.headers.get("accept-language"));
 
-    // 5. Rate limit — ПОСЛЕ replay-check: идемпотентный повтор бесплатный.
+    // 5. Лимиты — ПОСЛЕ replay-check: идемпотентный повтор (тот же
+    // clientMessageId) не расходует ни burst, ни daily quota.
     const existing = await findMessageByClientMessageId(
       conversationId,
       parsed.clientMessageId,
       subject,
     );
     if (!existing) {
+      // 5a. Burst rate-limit (существующий, in-memory): защита от всплесков.
       const rate = checkAssistantRateLimit(subject);
       if (!rate.allowed) {
         return apiError("rate_limited", "Message limit reached", 429, {
           remaining: String(rate.remaining),
           resetAt: rate.resetAt.toISOString(),
         });
+      }
+      // 5b. Daily quota (DB, UTC-сутки, только user): cost-control. 21-й
+      // запрос не сохраняется, не запускает orchestrator и не тратит токены.
+      // Атомарная страховка от гонки на границе — в createUserMessage.
+      if (session.type === "user") {
+        const quota = await getAssistantDailyQuota(session.userId);
+        if (quota.remaining <= 0) {
+          logAssistantDailyLimitHit(quota);
+          return apiError("rate_limited", "Daily assistant limit reached", 429, {
+            kind: "daily",
+            limit: String(quota.limit),
+            used: String(quota.used),
+            remaining: "0",
+            resetAt: quota.resetAt.toISOString(),
+          });
+        }
       }
     }
 

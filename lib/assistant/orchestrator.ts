@@ -71,6 +71,9 @@ export type AssistantOrchestratorErrorCode =
   | "aborted"
   | "model_unavailable"
   | "persistence_failed"
+  /** Суточная quota исчерпана в точке записи (гонка на границе лимита;
+   * обычный путь отдаёт HTTP 429 в route ДО стрима). */
+  | "daily_limit"
   | "internal_error";
 
 export class AssistantOrchestratorError extends Error {
@@ -97,6 +100,26 @@ const FALLBACK_TEXT: Record<AssistantLocale, { base: string; r2: string }> = {
     r2: "I couldn't properly verify this answer against Skinly's data. For treatment questions and strong reactions please see a dermatologist; for the cosmetic side, try asking again.",
   },
 };
+
+/** Отказ persist user-сообщения → доменная ошибка (без ПДн в логе). */
+function userPersistFailure(
+  saved: Extract<Awaited<ReturnType<typeof persistUserMessage>>, { ok: false }>,
+): AssistantOrchestratorError {
+  if (saved.reason === "daily_limit") {
+    // Гонка на границе лимита: сообщение НЕ сохранено, модель не вызвана.
+    console.warn(
+      `[assistant-limit] kind=daily used=${saved.used} limit=${saved.limit}`,
+    );
+    return new AssistantOrchestratorError(
+      "daily_limit",
+      "[assistant] daily message limit reached at persist",
+    );
+  }
+  return new AssistantOrchestratorError(
+    "persistence_failed",
+    "[assistant] user message not persisted",
+  );
+}
 
 function subjectFromSession(session: Session): ConversationSubject {
   return session.type === "user"
@@ -363,7 +386,7 @@ export async function* runAssistant(
         risk: pre.risk,
       });
       if (!saved.ok) {
-        throw new AssistantOrchestratorError("persistence_failed", "[assistant] user message not persisted");
+        throw userPersistFailure(saved);
       }
     }
     const blocks: AssistantMessageBlock[] = [{ type: "text", text: templateText }];
@@ -409,7 +432,7 @@ export async function* runAssistant(
         }),
       );
       if (!saved.ok) {
-        throw new AssistantOrchestratorError("persistence_failed", "[assistant] user message not persisted");
+        throw userPersistFailure(saved);
       }
     }
 

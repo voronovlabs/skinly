@@ -129,11 +129,19 @@ export interface CreateUserMessageArgs {
   clientMessageId: string;
   intent?: string;
   risk?: string;
+  /**
+   * Атомарный суточный лимит (только user-subject; guest игнорируется).
+   * Внутри транзакции создания: advisory xact-lock на пользователя →
+   * COUNT USER-сообщений с `since` → отказ ДО insert при `>= limit`.
+   * Значения (limit / начало UTC-суток) считает assistant-слой.
+   */
+  dailyQuota?: { limit: number; since: Date };
 }
 
 export type CreateUserMessageResult =
   | { ok: true; deduped: boolean; message: AssistantMessageRow }
-  | { ok: false; reason: "conversation_not_found" };
+  | { ok: false; reason: "conversation_not_found" }
+  | { ok: false; reason: "daily_limit"; used: number; limit: number };
 
 /** Row-тип без завязки на include (для сигнатур результата). */
 export type AssistantMessageRow = Prisma.AssistantMessageGetPayload<object>;
@@ -165,12 +173,36 @@ export async function createUserMessage(
   if (existing) return { ok: true, deduped: true, message: existing };
 
   try {
-    const message = await prisma.$transaction(async (tx) => {
+    type TxOutcome =
+      | { kind: "not_found" }
+      | { kind: "daily_limit"; used: number; limit: number }
+      | { kind: "created"; message: AssistantMessageRow };
+    const outcome = await prisma.$transaction(async (tx): Promise<TxOutcome> => {
       const conv = await tx.conversation.findFirst({
         where: { id: args.conversationId, ...ownerWhere(args.subject) },
         select: { id: true },
       });
-      if (!conv) return null;
+      if (!conv) return { kind: "not_found" };
+
+      if (args.dailyQuota && args.subject.type === "user") {
+        // Advisory xact-lock сериализует count+insert на пользователя:
+        // два конкурентных запроса на границе лимита (19/20) не пройдут
+        // вдвоём. Лок снимается автоматически на commit/rollback.
+        // Отказ происходит ДО insert — сообщение не сохраняется и не
+        // отклоняется «задним числом».
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`assistant-daily:${args.subject.userId}`}, 0))`;
+        const used = await tx.assistantMessage.count({
+          where: {
+            role: AssistantRole.USER,
+            createdAt: { gte: args.dailyQuota.since },
+            conversation: { userId: args.subject.userId },
+          },
+        });
+        if (used >= args.dailyQuota.limit) {
+          return { kind: "daily_limit", used, limit: args.dailyQuota.limit };
+        }
+      }
+
       const created = await tx.assistantMessage.create({
         data: {
           conversationId: args.conversationId,
@@ -185,10 +217,20 @@ export async function createUserMessage(
         where: { id: args.conversationId },
         data: { updatedAt: new Date() },
       });
-      return created;
+      return { kind: "created", message: created };
     });
-    if (!message) return { ok: false, reason: "conversation_not_found" };
-    return { ok: true, deduped: false, message };
+    if (outcome.kind === "not_found") {
+      return { ok: false, reason: "conversation_not_found" };
+    }
+    if (outcome.kind === "daily_limit") {
+      return {
+        ok: false,
+        reason: "daily_limit",
+        used: outcome.used,
+        limit: outcome.limit,
+      };
+    }
+    return { ok: true, deduped: false, message: outcome.message };
   } catch (e) {
     // Гонка идемпотентности: параллельный POST успел первым.
     if (isUniqueViolation(e)) {
@@ -201,6 +243,26 @@ export async function createUserMessage(
     }
     throw e;
   }
+}
+
+/**
+ * Число USER-сообщений пользователя во ВСЕХ его диалогах с момента `since`
+ * (daily quota ассистента). DB COUNT: строки не загружаются. Использует
+ * существующие индексы: Conversation[userId] отбирает диалоги пользователя
+ * (их единицы), AssistantMessage[conversationId, createdAt] — счёт в каждом.
+ */
+export async function countAssistantUserMessagesSince(
+  userId: string,
+  since: Date,
+): Promise<number> {
+  if (!userId) throw new Error("[conversation] empty userId");
+  return prisma.assistantMessage.count({
+    where: {
+      role: AssistantRole.USER,
+      createdAt: { gte: since },
+      conversation: { userId },
+    },
+  });
 }
 
 export interface CreateAssistantMessageArgs {

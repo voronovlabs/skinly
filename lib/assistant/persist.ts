@@ -8,6 +8,8 @@ import {
   type ConversationSubject,
 } from "@/lib/db/repositories/conversation";
 import type { AssistantMessageBlock, AssistantUsage } from "./types";
+import { assistantDailyMessageLimit } from "./config";
+import { utcDayStart } from "./daily-quota";
 
 /**
  * Persistence-слой orchestrator'а (Assistant PR-6). ⚠️ SERVER-ONLY.
@@ -31,7 +33,8 @@ export interface PersistUserMessageArgs {
 
 export type PersistUserMessageResult =
   | { ok: true; deduped: boolean; message: AssistantMessageRow }
-  | { ok: false; reason: "conversation_not_found" };
+  | { ok: false; reason: "conversation_not_found" }
+  | { ok: false; reason: "daily_limit"; used: number; limit: number };
 
 export async function persistUserMessage(
   args: PersistUserMessageArgs,
@@ -44,6 +47,14 @@ export async function persistUserMessage(
     clientMessageId: args.clientMessageId,
     intent: args.intent,
     risk: args.risk,
+    // Атомарная страховка daily-лимита в точке записи (user-subject).
+    // Основная проверка — в route ДО SSE; эта закрывает конкурентную гонку
+    // на границе лимита: отказ происходит до insert, «сохранили и потом
+    // отклонили» невозможно.
+    dailyQuota:
+      args.subject.type === "user"
+        ? { limit: assistantDailyMessageLimit(), since: utcDayStart() }
+        : undefined,
   });
   return res;
 }

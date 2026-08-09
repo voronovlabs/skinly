@@ -53,7 +53,8 @@
     "audit:ingredient-duplicates": "tsx scripts/audit-ingredient-duplicates.ts",
     "audit:product-images:size": "tsx scripts/audit-product-image-sizes.ts",
     "migrate:product-images": "tsx scripts/migrate-product-images.ts",
-    "merge:ingredient-duplicates": "tsx scripts/merge-ingredient-duplicates.ts"
+    "merge:ingredient-duplicates": "tsx scripts/merge-ingredient-duplicates.ts",
+    "smoke:assistant-daily-quota": "tsx scripts/smoke-assistant-daily-quota.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.2.1",
