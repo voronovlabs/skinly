@@ -60,6 +60,16 @@ export function orchestratorErrorToStreamError(
         };
       case "model_unavailable":
         return { code: "model_unavailable", message, retryable: true };
+      case "daily_limit":
+        // Гонка на границе суточного лимита (обычный путь — HTTP 429 до SSE).
+        return {
+          code: "daily_limit",
+          message:
+            locale === "en"
+              ? "The daily assistant limit is reached. New requests will be available tomorrow."
+              : "Лимит запросов на сегодня исчерпан. Новые запросы будут доступны завтра.",
+          retryable: false,
+        };
       case "aborted":
         // Клиент сам оборвал соединение; событие, скорее всего, не доедет.
         return { code: "internal_error", message, retryable: true };

@@ -60,7 +60,8 @@
     "catalog:preflight": "tsx scripts/catalog-import/preflight.ts",
     "catalog:import": "tsx scripts/catalog-import/index.ts",
     "catalog:alias-preflight": "tsx scripts/catalog-import/alias-preflight.ts",
-    "smoke:ean-lock": "tsx scripts/catalog-import/ean-lock.smoke.ts"
+    "smoke:ean-lock": "tsx scripts/catalog-import/ean-lock.smoke.ts",
+    "smoke:assistant-daily-quota": "tsx scripts/smoke-assistant-daily-quota.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.2.1",

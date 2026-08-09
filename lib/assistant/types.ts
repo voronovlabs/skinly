@@ -157,6 +157,8 @@ export type AssistantErrorCode =
   | "disabled"
   | "invalid_input"
   | "rate_limited"
+  /** Суточный cost-control лимит (отличается от burst rate_limited). */
+  | "daily_limit"
   | "timeout"
   | "model_unavailable"
   | "tool_error"

@@ -81,6 +81,23 @@ export function readPositiveIntEnv(
   return n;
 }
 
+/**
+ * Суточный cost-control лимит: USER-сообщений ассистенту на пользователя за
+ * календарные UTC-сутки. Env: ASSISTANT_DAILY_MESSAGE_LIMIT (default 20).
+ * Конвенция проекта (readPositiveIntEnv): 0/невалидное значение → fallback;
+ * отдельного «0 = выключено» в конфиге нет и не вводится.
+ */
+export const DEFAULT_ASSISTANT_DAILY_MESSAGE_LIMIT = 20;
+
+export function assistantDailyMessageLimit(): number {
+  return readPositiveIntEnv(
+    "ASSISTANT_DAILY_MESSAGE_LIMIT",
+    DEFAULT_ASSISTANT_DAILY_MESSAGE_LIMIT,
+    1,
+    10_000,
+  );
+}
+
 /** Лимит сообщений user'а в окно. Env: ASSISTANT_USER_RATE_LIMIT_PER_HOUR. */
 export function userRateLimitPerHour(): number {
   return readPositiveIntEnv(
