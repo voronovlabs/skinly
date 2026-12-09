@@ -132,7 +132,7 @@ async function seedUserMessages(args: {
   prefix: string;
 }): Promise<void> {
   for (let i = 0; i < args.count; i += 1) {
-    await prisma.assistantMessage.create({
+    const message = await prisma.assistantMessage.create({
       data: {
         conversationId: args.conversationId,
         role: args.role ?? AssistantRole.USER,
@@ -144,6 +144,10 @@ async function seedUserMessages(args: {
         createdAt: new Date(args.createdAt.getTime() + i * 1000),
       },
     });
+    if (message.role === AssistantRole.USER) {
+      const conv = await prisma.conversation.findUniqueOrThrow({where:{id:args.conversationId}});
+      if (conv.userId) await prisma.assistantGeneration.create({data:{id:`legacy:${message.id}`,subjectKey:`user:${conv.userId}`,userId:conv.userId,conversationId:conv.id,clientMessageId:message.clientMessageId!,status:"legacy",createdAt:message.createdAt,finishedAt:message.createdAt,leaseUntil:message.createdAt}});
+    }
   }
 }
 
@@ -296,7 +300,7 @@ async function dbChecks(): Promise<void> {
       gatewayCalls === 0 &&
       afterOver === 20,
   );
-  check("B7b. classifier мог отработать до persist (небольшая цена гонки)", classifierCalls >= 0);
+  check("B7b. classifier не вызывается до атомарного допуска", classifierCalls === 0);
 
   // 11. resetAt из реального пути — следующая UTC-полночь.
   const quotaNow = await getAssistantDailyQuota(userA);

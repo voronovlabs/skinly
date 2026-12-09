@@ -132,7 +132,7 @@ export interface CreateUserMessageArgs {
   /**
    * Атомарный суточный лимит (только user-subject; guest игнорируется).
    * Внутри транзакции создания: advisory xact-lock на пользователя →
-   * COUNT USER-сообщений с `since` → отказ ДО insert при `>= limit`.
+   * COUNT AssistantGeneration с `since` → отказ ДО insert при `>= limit`.
    * Значения (limit / начало UTC-суток) считает assistant-слой.
    */
   dailyQuota?: { limit: number; since: Date };
@@ -190,12 +190,11 @@ export async function createUserMessage(
         // вдвоём. Лок снимается автоматически на commit/rollback.
         // Отказ происходит ДО insert — сообщение не сохраняется и не
         // отклоняется «задним числом».
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`assistant-daily:${args.subject.userId}`}, 0))`;
-        const used = await tx.assistantMessage.count({
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`assistant-daily:user:${args.subject.userId}`}, 0))`;
+        const used = await tx.assistantGeneration.count({
           where: {
-            role: AssistantRole.USER,
-            createdAt: { gte: args.dailyQuota.since },
-            conversation: { userId: args.subject.userId },
+            subjectKey: `user:${args.subject.userId}`,
+            createdAt: { gte: args.dailyQuota.since, lt: new Date(args.dailyQuota.since.getTime() + 86_400_000) },
           },
         });
         if (used >= args.dailyQuota.limit) {
@@ -213,6 +212,16 @@ export async function createUserMessage(
           risk: args.risk ?? null,
         },
       });
+      // Compatibility for callers that reserve quota while saving, without LLM.
+      // The orchestrator uses beginGeneration before ANY model call instead.
+      if (args.dailyQuota && args.subject.type === "user") {
+        await tx.assistantGeneration.create({ data: {
+          id: `stored:${created.id}`, subjectKey: `user:${args.subject.userId}`,
+          userId: args.subject.userId, conversationId: args.conversationId,
+          clientMessageId, status: "legacy", createdAt: created.createdAt,
+          finishedAt: created.createdAt, leaseUntil: created.createdAt,
+        } });
+      }
       await tx.conversation.update({
         where: { id: args.conversationId },
         data: { updatedAt: new Date() },
@@ -246,21 +255,19 @@ export async function createUserMessage(
 }
 
 /**
- * Число USER-сообщений пользователя во ВСЕХ его диалогах с момента `since`
- * (daily quota ассистента). DB COUNT: строки не загружаются. Использует
- * существующие индексы: Conversation[userId] отбирает диалоги пользователя
- * (их единицы), AssistantMessage[conversationId, createdAt] — счёт в каждом.
+ * Совместимое старое имя: теперь считает независимые попытки генерации
+ * с момента `since`, включая перенесённые миграцией USER-сообщения.
+ * Удаление диалога не уменьшает счётчик. Индекс subjectKey/createdAt.
  */
 export async function countAssistantUserMessagesSince(
   userId: string,
   since: Date,
 ): Promise<number> {
   if (!userId) throw new Error("[conversation] empty userId");
-  return prisma.assistantMessage.count({
+  return prisma.assistantGeneration.count({
     where: {
-      role: AssistantRole.USER,
+      subjectKey: `user:${userId}`,
       createdAt: { gte: since },
-      conversation: { userId },
     },
   });
 }
@@ -327,12 +334,12 @@ export async function findMessageForSubject(
 export async function listConversationMessages(
   conversationId: string,
   subject: ConversationSubject,
-  opts: { limit?: number; cursor?: string } = {},
+  opts: { limit?: number; cursor?: string; recent?: boolean } = {},
 ) {
   assertSubject(subject);
   return prisma.assistantMessage.findMany({
     where: { conversationId, conversation: ownerWhere(subject) },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ createdAt: opts.recent ? "desc" : "asc" }, { id: opts.recent ? "desc" : "asc" }],
     take: clampLimit(opts.limit),
     ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
   });

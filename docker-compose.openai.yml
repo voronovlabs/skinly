@@ -1,0 +1,16 @@
+# Apply ON TOP of the existing production compose files. Do not replace mounts,
+# ports, images or other production overrides with local development defaults.
+services:
+  web:
+    env_file:
+      - .env.openai
+    environment:
+      ASSISTANT_ENABLED: ${ASSISTANT_ENABLED:-false}
+      ASSISTANT_MAIN_PROVIDER: openai
+      ASSISTANT_MAIN_MODEL: gpt-5.4-mini-2026-03-17
+      ASSISTANT_SMALL_PROVIDER: openai
+      ASSISTANT_SMALL_MODEL: gpt-6-luna
+      ASSISTANT_FALLBACK_PROVIDER: ""
+      ASSISTANT_FALLBACK_MODEL: ""
+      ASSISTANT_DAILY_MESSAGE_LIMIT: "20"
+      ASSISTANT_MONTHLY_BUDGET_USD: "10"

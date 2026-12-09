@@ -1,6 +1,6 @@
 import type { Session } from "@/lib/auth/session";
 import type { SkinProfileDTO } from "@/lib/api/mappers";
-import { findConversationForSubject, type ConversationSubject } from "@/lib/db/repositories/conversation";
+import { findConversationForSubject, findMessageForSubject, type ConversationSubject } from "@/lib/db/repositories/conversation";
 import type {
   AssistantChatContext,
   AssistantLocale,
@@ -8,7 +8,9 @@ import type {
   AssistantStreamEvent,
   AssistantUsage,
 } from "./types";
-import { TEXT_DELTA_CHUNK_CHARS } from "./config";
+import { TEXT_DELTA_CHUNK_CHARS, assistantDailyMessageLimit } from "./config";
+import { beginGeneration, finishGeneration, generationUsage } from "./accounting";
+import { completeAssistantModel, streamAssistantModel } from "./gateway";
 import { createAssistantTimer } from "./timing";
 import { preGuardAssistantMessage } from "./guard/pre";
 import { postGuardAssistantResponse } from "./guard/post";
@@ -25,6 +27,7 @@ import {
   findReplayForClientMessage,
   persistAssistantMessage,
   persistUserMessage,
+  parseStoredBlocks,
 } from "./persist";
 import { buildAssistantContext } from "./context";
 import { isAssistantGatewayError } from "./gateway-types";
@@ -35,7 +38,8 @@ import type { AssistantToolContext } from "./tools/types";
  * никаких HTTP/Response/SSE — только AsyncGenerator<AssistantStreamEvent>.
  * Сериализацию в SSE сделает API route (PR-7).
  *
- * Поток: ownership+idempotency → pre-guard → classification → persist(user) →
+ * Поток: ownership+idempotency → pre-guard → atomic daily reservation →
+ * classification → persist(user) →
  * prefetch → context → tool-loop (буферизованный) → post-guard (+1 regen →
  * fallback) → persist(assistant) → события.
  *
@@ -43,12 +47,14 @@ import type { AssistantToolContext } from "./tools/types";
  * буферизуется; до post-guard наружу идут только tool_status. text_delta
  * эмитятся чанками уже ПРОВЕРЕННОГО текста. Speculative streaming — не в MVP.
  *
- * Rate limiting — ОБЯЗАННОСТЬ API route (PR-7): route должен ответить 429
- * до создания стрима, а orchestrator не знает HTTP. Здесь лимит сознательно
- * НЕ вызывается, чтобы не дублировать его в двух слоях.
+ * Route проверяет burst/daily limit для раннего HTTP 429. Здесь до первого
+ * LLM-вызова атомарно резервируется попытка: это закрывает гонки и повторные
+ * запросы после ошибки. Суточный журнал не зависит от удаления диалогов.
  */
 
 export interface RunAssistantInput {
+  /** Internal only. Never accepted from the mobile request body. */
+  generationId?: string;
   session: Session;
   conversationId: string;
   clientMessageId: string;
@@ -343,6 +349,50 @@ export async function* runAssistant(
   input: RunAssistantInput,
   deps: RunAssistantDeps = {},
 ): AsyncGenerator<AssistantStreamEvent> {
+  const subject = subjectFromSession(input.session);
+  const replay = await findReplayForClientMessage(input.conversationId, input.clientMessageId, subject);
+  if (replay.kind === "complete") {
+    yield* emitStoredMessage(replay.assistantMessage.id, replay.blocks, replay.assistantMessage.usage as AssistantUsage | undefined);
+    return;
+  }
+  if (preGuardAssistantMessage(input.text).action === "reject") throw new AssistantOrchestratorError("invalid_input", "[assistant] rejected before reservation");
+  const ticket = await beginGeneration({ subject, conversationId: input.conversationId, clientMessageId: input.clientMessageId, limit: assistantDailyMessageLimit() });
+  if (ticket.kind === "daily_limit") throw new AssistantOrchestratorError("daily_limit", "[assistant] daily attempt limit reached");
+  if (ticket.kind === "not_found") throw new AssistantOrchestratorError("conversation_not_found", "[assistant] conversation not found");
+  if (ticket.kind === "busy") throw new AssistantOrchestratorError("model_unavailable", "[assistant] conversation already generating");
+  if (ticket.kind === "replay") {
+    const message = await findMessageForSubject(ticket.messageId, subject);
+    if (!message) throw new AssistantOrchestratorError("conversation_not_found", "[assistant] replay not found");
+    yield* emitStoredMessage(message.id, parseStoredBlocks(message.content), message.usage as AssistantUsage | undefined);
+    return;
+  }
+  const controller = new AbortController();
+  const externalAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", externalAbort, { once: true });
+  const deadline = setTimeout(() => controller.abort(), 240_000);
+  const tracked: RunAssistantDeps = {
+    ...deps,
+    classifierFn: deps.classifierFn ?? (request => completeAssistantModel({ ...request, generationId: ticket.id, signal: request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal })),
+    streamFn: deps.streamFn ?? ((request, meta) => streamAssistantModel({ ...request, generationId: ticket.id, signal: controller.signal }, meta)),
+  };
+  try {
+    for await (const ev of runAssistantReserved({ ...input, signal: controller.signal, generationId: ticket.id }, tracked)) {
+      if (ev.type === "message_start") await finishGeneration(ticket.id, ev.messageId);
+      yield ev;
+    }
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+    input.signal?.removeEventListener("abort", externalAbort);
+    await finishGeneration(ticket.id);
+  }
+}
+
+async function* runAssistantReserved(
+  input: RunAssistantInput,
+  deps: RunAssistantDeps = {},
+): AsyncGenerator<AssistantStreamEvent> {
   const timer = createAssistantTimer();
   const t0 = performance.now();
   const subject = subjectFromSession(input.session);
@@ -573,6 +623,10 @@ export async function* runAssistant(
     }
     if (actionsBlock) blocks.push(actionsBlock);
 
+    if (input.generationId) {
+      const accounted = await generationUsage(input.generationId);
+      if (accounted) usage = { ...accounted, toolCalls: usage.toolCalls };
+    }
     // ── Persist assistant message (только финальный валидный ответ) ──
     const saved = await timer.time("persist", () =>
       persistAssistantMessage({

@@ -20,6 +20,9 @@ import {
 import { anthropicAdapter } from "./gateway-adapters/anthropic";
 import { openAiCompatibleAdapter } from "./gateway-adapters/openai-compatible";
 import { collectStreamToCompletion } from "./gateway-adapters/shared";
+import { openAiAdapter } from "./gateway-adapters/openai";
+import { reserveModelCall, settleModelCall } from "./accounting";
+import type { AssistantUsage } from "./types";
 
 /**
  * Model gateway (Assistant PR-3). ⚠️ SERVER-ONLY — НЕ реэкспортируется из
@@ -48,6 +51,7 @@ import { collectStreamToCompletion } from "./gateway-adapters/shared";
  */
 
 const ADAPTERS: Record<AssistantProvider, GatewayAdapter> = {
+  openai: openAiAdapter,
   anthropic: anthropicAdapter,
   "openai-compatible": openAiCompatibleAdapter,
 };
@@ -227,9 +231,16 @@ export async function* streamAssistantModel(
 
     const link = linkAbort(request.signal);
     let significantEmitted = false;
+    let callId: string | undefined;
+    let usage: AssistantUsage | undefined;
+    let responseId: string | undefined;
+    let callError: AssistantGatewayError | undefined;
     const t0 = performance.now();
     try {
       const resolved = resolveRequest(request, target, link.signal);
+      if (link.signal.aborted) throw new AssistantGatewayError({ code: "aborted", message: "[gateway] aborted before request", retryable: false });
+      if (target.provider === "openai" && !request.generationId) throw new AssistantGatewayError({ code: "invalid_config", message: "[gateway] durable accounting is required", retryable: false });
+      if (request.generationId) callId = (await reserveModelCall(request.generationId, resolved, request.role, attempt + 1)).id;
       onMeta?.({
         provider: target.provider,
         model: target.model,
@@ -238,6 +249,8 @@ export async function* streamAssistantModel(
       });
       const stream = ADAPTERS[target.provider].stream(resolved);
       for await (const ev of stream) {
+        if (ev.type === "usage") usage = { ...usage, ...ev.usage };
+        if (ev.type === "response_metadata") responseId = ev.responseId;
         if (!significantEmitted && isSignificantEvent(ev)) {
           significantEmitted = true;
           link.clearFirstTokenTimer();
@@ -249,6 +262,7 @@ export async function* streamAssistantModel(
     } catch (e) {
       link.cleanup();
       const err = normalizeAbort(toGatewayError(e), link);
+      callError = err;
       console.error(
         `[assistant-gateway] role=${request.role} provider=${target.provider} ` +
           `attempt=${attempt + 1}/${plan.length} kind=${target.kind} ` +
@@ -258,11 +272,17 @@ export async function* streamAssistantModel(
       // ПОСЛЕ первого значимого события — никакого retry/fallback.
       if (significantEmitted) throw err;
       // Внешний abort и invalid_config не ретраятся и не фолбэчатся.
-      if (err.code === "aborted" || err.code === "invalid_config") throw err;
+      if (err.code === "aborted" || err.code === "invalid_config" || err.code === "budget_exceeded") throw err;
       lastError = err;
       // Не-retryable ошибка: retry пропускаем, но fallback (другой provider)
       // может помочь (например, 401 у primary при живом fallback).
       continue;
+    } finally {
+      link.cleanup();
+      if (callId) {
+        try { await settleModelCall(callId, target.model, usage, responseId, callError); }
+        catch { throw new AssistantGatewayError({ code: "invalid_config", message: "[gateway] accounting unavailable; reservation retained", retryable: false }); }
+      }
     }
   }
 

@@ -359,6 +359,7 @@ async function main(): Promise<void> {
     check(
       "37-38. model unavailable → event:error (stream уже открыт)",
       rf.status === 200 && errData?.error?.code === "model_unavailable" && errData.error.retryable === true,
+      JSON.stringify({ status: rf.status, code: errData?.error?.code, retryable: errData?.error?.retryable }),
     );
     const rawAll = JSON.stringify(evf);
     check(

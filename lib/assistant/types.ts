@@ -134,6 +134,11 @@ export interface AssistantUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
+  cacheWriteInputTokens?: number;
+  cacheWrite12hInputTokens?: number;
+  reasoningTokens?: number;
+  /** Calls whose usage was not returned (e.g. interrupted transport). */
+  unknownUsageCalls?: number;
   toolCalls?: number;
   /** Оценка, не факт: не все вендоры отдают стоимость. */
   estimatedCostUsd?: number;

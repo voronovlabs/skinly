@@ -1,13 +1,14 @@
-import { countAssistantUserMessagesSince } from "@/lib/db/repositories/conversation";
+import { countDailyAttempts } from "./accounting";
 import { assistantDailyMessageLimit } from "./config";
 
 /**
  * Суточная quota AI Assistant (cost-control бесплатного MVP). ⚠️ SERVER-ONLY.
  *
  * Отличие от burst rate-limit (lib/assistant/rate-limit.ts, in-memory
- * fixed window): daily quota считается по БД (AssistantMessage role=USER,
- * календарные UTC-сутки) — переживает рестарты/реплики и сразу учитывает
- * уже существующие production-сообщения текущего дня. Оба механизма
+ * fixed window): daily quota считается по независимому AssistantGeneration,
+ * календарные UTC-сутки — переживает удаление диалогов, рестарты и реплики.
+ * Миграция переносит существующие USER-сообщения. Ошибочные попытки тоже
+ * расходуют лимит; выдача уже сохранённого ответа повторно — нет. Оба механизма
  * работают ОДНОВРЕМЕННО: burst защищает от всплесков, daily — от стоимости.
  *
  * Семантика суток: UTC calendar day (00:00:00Z .. следующие 00:00:00Z).
@@ -58,7 +59,7 @@ export async function getAssistantDailyQuota(
   userId: string,
   now: Date = new Date(),
 ): Promise<AssistantDailyQuota> {
-  const used = await countAssistantUserMessagesSince(userId, utcDayStart(now));
+  const used = await countDailyAttempts(userId, utcDayStart(now));
   return buildDailyQuota(used, assistantDailyMessageLimit(), now);
 }
 

@@ -57,8 +57,13 @@ prisma/dev.db-journal
 /data/state/
 /data/debug/
 /data/magnit-cosmetic/
+/data/podrygka/
 # olegon: cookies сессии + persistent chrome-профиль (секреты, не комитим)
 /data/olegon/
+
+# olegon-api standalone: зависимости и данные автономного пакета
+/olegon-api-standalone/node_modules/
+/olegon-api-standalone/data/
 
 # Generated audit/migration reports (артефакты запуска, не код)
 /reports/product-image-*.json
@@ -66,3 +71,16 @@ prisma/dev.db-journal
 
 # Local product-image storage (bind-mounted from host in prod)
 /storage/
+
+# Catalog import: леджер прогонов и отчёты (артефакты запуска, не код).
+# ИСКЛЮЧЕНИЕ: файлы ручных решений — это человеческие артефакты, а не вывод
+# скрипта. Их обязательно версионировать: они управляют записью alias-EAN.
+/data/catalog-import/**/ledger.jsonl
+/reports/catalog-import/
+!/data/catalog-import/**/manual-decisions.jsonl
+!/data/catalog-import/manual-decisions.schema.md
+
+# Временный каталог сборки для проверки скриптов вне tsx (можно удалять)
+/.verify-build/
+.env.openai
+.openai-key-*

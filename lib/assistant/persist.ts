@@ -6,10 +6,11 @@ import {
   listConversationMessages,
   type AssistantMessageRow,
   type ConversationSubject,
+  findMessageForSubject,
 } from "@/lib/db/repositories/conversation";
+import { prisma } from "@/lib/prisma";
+import { quotaSubject } from "./accounting";
 import type { AssistantMessageBlock, AssistantUsage } from "./types";
-import { assistantDailyMessageLimit } from "./config";
-import { utcDayStart } from "./daily-quota";
 
 /**
  * Persistence-слой orchestrator'а (Assistant PR-6). ⚠️ SERVER-ONLY.
@@ -47,14 +48,7 @@ export async function persistUserMessage(
     clientMessageId: args.clientMessageId,
     intent: args.intent,
     risk: args.risk,
-    // Атомарная страховка daily-лимита в точке записи (user-subject).
-    // Основная проверка — в route ДО SSE; эта закрывает конкурентную гонку
-    // на границе лимита: отказ происходит до insert, «сохранили и потом
-    // отклонили» невозможно.
-    dailyQuota:
-      args.subject.type === "user"
-        ? { limit: assistantDailyMessageLimit(), since: utcDayStart() }
-        : undefined,
+    // runAssistant reserves durable quota before classifier/model calls.
   });
   return res;
 }
@@ -108,12 +102,10 @@ export type ReplayLookupResult =
 /**
  * Идемпотентность повторного POST c тем же clientMessageId.
  *
- * Assistant-ответ связывается с user-сообщением ПРАВИЛОМ (schema PR-1 не
- * имеет прямого FK, миграций в PR-6 нет): «первое ASSISTANT-сообщение сразу
+ * Новые ответы связаны с clientMessageId через AssistantGeneration.
+ * Для исторических сообщений остаётся правило: «первое ASSISTANT-сообщение сразу
  * после данного USER-сообщения (cursor по createdAt/id) и до следующего
- * USER-сообщения». Ограничение: при гипотетической конкурентной записи двух
- * веток в один диалог правило может связать не тот ответ; для линейного
- * чата (наш случай) — корректно.
+ * USER-сообщения». Новые конкурентные генерации одного диалога сериализованы.
  */
 export async function findReplayForClientMessage(
   conversationId: string,
@@ -126,6 +118,15 @@ export async function findReplayForClientMessage(
     subject,
   );
   if (!userMessage) return { kind: "none" };
+
+  const generation = await prisma.assistantGeneration.findFirst({
+    where: { subjectKey: quotaSubject(subject), conversationId, clientMessageId, status: "completed", assistantMessageId: { not: null } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (generation?.assistantMessageId) {
+    const answer = await findMessageForSubject(generation.assistantMessageId, subject);
+    if (answer?.role === "ASSISTANT") return { kind: "complete", userMessage, assistantMessage: answer, blocks: parseStoredBlocks(answer.content) };
+  }
 
   const next = await listConversationMessages(conversationId, subject, {
     cursor: userMessage.id,

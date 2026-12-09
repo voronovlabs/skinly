@@ -60,7 +60,8 @@ export async function buildAssistantContext(args: {
     }),
     listConversationMessages(args.conversationId, args.subject, {
       limit: HISTORY_FETCH_LIMIT,
-    }),
+      recent: true,
+    }).then(rows => rows.reverse()),
     args.session.type === "user"
       ? listConfirmedFacts(args.session.userId)
       : Promise.resolve([]),

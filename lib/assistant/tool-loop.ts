@@ -85,6 +85,7 @@ export async function runToolLoop(args: ToolLoopArgs): Promise<ToolLoopResult> {
 
     text = ""; // финальный текст — из последнего model-вызова
     const calls: CollectedCall[] = [];
+    let providerState: Extract<GatewayMessage, {role: "assistant"}>["providerState"];
     const stream = streamFn(
       {
         role: "main",
@@ -101,6 +102,7 @@ export async function runToolLoop(args: ToolLoopArgs): Promise<ToolLoopResult> {
       else if (ev.type === "tool_call_end") {
         calls.push({ id: ev.id, name: ev.name, input: ev.input });
       } else if (ev.type === "usage") addUsage(usage, ev.usage);
+      else if (ev.type === "continuation") providerState = { provider: ev.provider, items: ev.items };
     }
 
     if (calls.length === 0 || isFinalRound) break;
@@ -111,7 +113,7 @@ export async function runToolLoop(args: ToolLoopArgs): Promise<ToolLoopResult> {
     for (const c of calls) {
       assistantBlocks.push({ type: "tool_call", id: c.id, name: c.name, input: c.input });
     }
-    messages.push({ role: "assistant", content: assistantBlocks });
+    messages.push({ role: "assistant", content: assistantBlocks, providerState });
 
     // Дедуп одинаковых вызовов (name+input) и cap на round.
     const seen = new Set<string>();

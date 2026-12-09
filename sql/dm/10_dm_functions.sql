@@ -187,15 +187,46 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
   FROM m;
 $$;
 
+-- ── уровень категорийного пути → сравнимый ключ ─────────────────────────────
+-- lower + ё→е + схлопывание пробелов + '' → NULL.
+-- Вынесено из 20_dm_products.sql, где та же формула была заинлайнена для
+-- lvl2: теперь маппинг категорий читает три уровня (lvl1/lvl2/lvl3) и должен
+-- нормализовать их одинаково.
+CREATE OR REPLACE FUNCTION dm.norm_cat_level(s text)
+RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT dm.norm_ws(translate(lower(coalesce(s, '')), 'ё', 'е'));
+$$;
+
+DO $cat_smoke$
+BEGIN
+  ASSERT dm.norm_cat_level('  Средства   и АКСЕССУАРЫ для волос ')
+         = 'средства и аксессуары для волос', 'norm_cat_level: схлопывание/регистр';
+  ASSERT dm.norm_cat_level('Для тёла') = 'для тела', 'norm_cat_level: ё→е';
+  ASSERT dm.norm_cat_level('   ') IS NULL, 'norm_cat_level: пусто → NULL';
+  ASSERT dm.norm_cat_level(NULL) IS NULL, 'norm_cat_level: NULL → NULL';
+END $cat_smoke$;
+
 -- ── INCI/состав: сырую строку → нормализованный массив ──────────────────────
--- split по , ; / → trim → lower → снять маркеры *•· и кавычки → dedup (порядок).
+-- split по , ; / · • | → trim → lower → снять маркеры *•· и кавычки → dedup.
+-- Запятая ВНУТРИ числа («1,2-Hexanediol») защищена и ингредиент не рвётся.
 CREATE OR REPLACE FUNCTION dm.norm_ingredients(raw text)
 RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
-  WITH parts AS (
+  WITH protected AS (
+    -- Защита запятой ВНУТРИ чисел («1,2-Hexanediol», «1,3-Butylene Glycol»,
+    -- «1,2-гександиол»): временно прячем её (chr(1)), чтобы разделитель-запятая
+    -- не разорвал химическое имя. Запятая после числа перед словом
+    -- («CI 14720, CI 16255») под защиту НЕ попадает — справа не цифра.
+    SELECT regexp_replace(coalesce(raw,''), '(\d),(\d)', '\1' || chr(1) || '\2', 'g') AS r
+  ),
+  parts AS (
     SELECT ord, dm.norm_ws(
-      regexp_replace(lower(tok), '[*•·«»"'']', '', 'g')
+      -- вернуть защищённую запятую и срезать буллеты/звёздочки/кавычки внутри токена
+      regexp_replace(replace(lower(tok), chr(1), ','), '[*•·«»"'']', '', 'g')
     ) AS ing
-    FROM regexp_split_to_table(coalesce(raw,''), '[,;/]') WITH ORDINALITY AS t(tok, ord)
+    -- Разделители списка: , ; / и буллеты · • | — часть брендов перечисляет
+    -- INCI буллетами (Garnier «• AQUA • …», Fabrik «OIL · ISOPROPYL …»,
+    -- ENOUGH «Fragrance|Perfume|Parfum»), а не запятыми.
+    FROM protected, regexp_split_to_table(protected.r, '[,;/·•|]') WITH ORDINALITY AS t(tok, ord)
   ),
   filt AS (
     SELECT ord, ing FROM parts
@@ -206,6 +237,30 @@ RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
   )
   SELECT array_agg(ing ORDER BY ord) FROM dedup;
 $$;
+
+-- ── smoke: разделители ·•| и защита запятой внутри чисел ─────────────────────
+DO $ing_smoke$
+BEGIN
+  ASSERT dm.norm_ingredients('Aqua, 1,2-Hexanediol, Glycerin')
+         = ARRAY['aqua','1,2-hexanediol','glycerin'],
+    'norm_ingredients: запятая внутри 1,2-Hexanediol не должна разрывать ингредиент';
+  ASSERT dm.norm_ingredients('AQUA • GLYCERIN • DIMETHICONE • SILICA')
+         = ARRAY['aqua','glycerin','dimethicone','silica'],
+    'norm_ingredients: буллет • как разделитель';
+  ASSERT dm.norm_ingredients('OIL · ISOPROPYL PALMITATE · LAURETH-2')
+         = ARRAY['oil','isopropyl palmitate','laureth-2'],
+    'norm_ingredients: средняя точка · как разделитель';
+  ASSERT dm.norm_ingredients('Fragrance|Perfume|Parfum, Betaine')
+         = ARRAY['fragrance','perfume','parfum','betaine'],
+    'norm_ingredients: вертикальная черта | как разделитель';
+  ASSERT dm.norm_ingredients('Соль морская, CI 14720, CI 16255, глицерин')
+         = ARRAY['соль морская','ci 14720','ci 16255','глицерин'],
+    'norm_ingredients: запятая после числа перед словом — настоящий разделитель';
+  ASSERT dm.norm_ingredients('вода, глицерин, натрия хлорид, лимонная кислота')
+         = ARRAY['вода','глицерин','натрия хлорид','лимонная кислота'],
+    'norm_ingredients: обычный русский comma-separated состав';
+END
+$ing_smoke$;
 
 -- ── quality_score 0..100 (полнота + чистота полей) ──────────────────────────
 CREATE OR REPLACE FUNCTION dm.quality_score(

@@ -153,6 +153,7 @@ model User {
   assistantConversations Conversation[]
   assistantFacts         AssistantFact[]
   assistantFeedbacks     AssistantMessageFeedback[]
+  assistantGenerations   AssistantGeneration[]
 
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -555,6 +556,57 @@ model AssistantFact {
 
   @@unique([userId, kind, key])
   @@index([userId, confirmed])
+}
+
+/// Durable quota attempts. Deliberately NOT linked to Conversation/Message by FK.
+/// Deleting a dialog must not refund quota or delete accounting evidence.
+model AssistantGeneration {
+  id                 String   @id @default(cuid())
+  subjectKey         String
+  userId             String?
+  user               User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  conversationId     String
+  clientMessageId    String
+  assistantMessageId String?
+  status             String   @default("running")
+  createdAt          DateTime @default(now())
+  finishedAt         DateTime?
+  leaseUntil         DateTime
+  calls              AssistantModelCall[]
+
+  @@index([subjectKey, createdAt])
+  @@index([conversationId, clientMessageId, createdAt])
+  @@index([conversationId, status, leaseUntil])
+}
+
+/// One row per provider attempt, including classifier, retry and regeneration.
+/// No prompts, profile data, tool payloads or API credentials.
+model AssistantModelCall {
+  id                   String   @id @default(cuid())
+  generationId         String
+  generation           AssistantGeneration @relation(fields: [generationId], references: [id], onDelete: Restrict)
+  provider             String
+  model                String
+  role                 String
+  attempt              Int
+  status               String   @default("reserved")
+  providerResponseId   String?
+  errorCode            String?
+  inputTokens          Int?
+  outputTokens         Int?
+  cachedInputTokens    Int?
+  cacheWriteInputTokens Int?
+  cacheWrite12hInputTokens Int?
+  reasoningTokens      Int?
+  reservedNanoUsd      BigInt
+  chargedNanoUsd       BigInt
+  estimatedCostNanoUsd BigInt?
+  pricingVersion       String
+  createdAt            DateTime @default(now())
+  finishedAt           DateTime?
+
+  @@index([createdAt])
+  @@index([generationId])
 }
 
 // ─────────────────────────── Raw ingestion ───────────────────────────

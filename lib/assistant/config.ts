@@ -94,7 +94,7 @@ export function assistantDailyMessageLimit(): number {
     "ASSISTANT_DAILY_MESSAGE_LIMIT",
     DEFAULT_ASSISTANT_DAILY_MESSAGE_LIMIT,
     1,
-    10_000,
+    20,
   );
 }
 
@@ -179,9 +179,9 @@ function invalidConfig(message: string): AssistantGatewayError {
 }
 
 function parseProvider(raw: string | undefined, envName: string): AssistantProvider {
-  if (raw === "anthropic" || raw === "openai-compatible") return raw;
+  if (raw === "anthropic" || raw === "openai-compatible" || raw === "openai") return raw;
   throw invalidConfig(
-    `${envName} must be "anthropic" | "openai-compatible" (got ${raw ? "unsupported value" : "nothing"})`,
+    `${envName} must be "openai" | "anthropic" | "openai-compatible" (got ${raw ? "unsupported value" : "nothing"})`,
   );
 }
 
@@ -189,10 +189,10 @@ function parseProvider(raw: string | undefined, envName: string): AssistantProvi
 export function resolveModelTarget(role: AssistantModelRole): AssistantModelTarget {
   const prefix = role === "main" ? "ASSISTANT_MAIN" : "ASSISTANT_SMALL";
   const provider = parseProvider(
-    process.env[`${prefix}_PROVIDER`] ?? "anthropic",
+    process.env[`${prefix}_PROVIDER`] ?? "openai",
     `${prefix}_PROVIDER`,
   );
-  const model = process.env[`${prefix}_MODEL`]?.trim();
+  const model = process.env[`${prefix}_MODEL`]?.trim() || (provider === "openai" ? (role === "main" ? "gpt-5.4-mini-2026-03-17" : "gpt-6-luna") : undefined);
   if (!model) throw invalidConfig(`${prefix}_MODEL is required`);
   return { provider, model };
 }
@@ -243,6 +243,13 @@ function normalizeBaseUrl(raw: string, envName: string): string {
 export function providerCredentials(
   provider: AssistantProvider,
 ): ProviderCredentials {
+  if (provider === "openai") {
+    if (typeof window !== "undefined") throw invalidConfig("OpenAI is backend-only");
+    const apiKey = process.env.OPENAI_API_KEY?.trim();
+    if (!apiKey) throw invalidConfig("OPENAI_API_KEY is required");
+    // Never route this credential to a configurable compatible endpoint.
+    return { apiKey, baseUrl: "https://api.openai.com/v1" };
+  }
   if (provider === "anthropic") {
     const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
     if (!apiKey) throw invalidConfig("ANTHROPIC_API_KEY is required");

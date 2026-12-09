@@ -17,7 +17,7 @@ import type { AssistantUsage } from "./types";
 /** Роли моделей MVP: основной диалог и дешёвый классификатор/суммаризатор. */
 export type AssistantModelRole = "main" | "small";
 
-export type AssistantProvider = "anthropic" | "openai-compatible";
+export type AssistantProvider = "anthropic" | "openai-compatible" | "openai";
 
 /* ─────────── Messages ─────────── */
 
@@ -44,7 +44,7 @@ export type GatewayContentBlock = GatewayTextBlock | GatewayToolCallBlock;
 export type GatewayMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: GatewayContentBlock[] }
-  | { role: "assistant"; content: GatewayContentBlock[] }
+  | { role: "assistant"; content: GatewayContentBlock[]; providerState?: { provider: AssistantProvider; items: unknown[] } }
   | {
       role: "tool";
       toolCallId: string;
@@ -70,6 +70,8 @@ export type GatewayResponseFormat =
   | { type: "text" };
 
 export interface GatewayRequest {
+  /** Durable generation reservation. Required for the OpenAI production path. */
+  generationId?: string;
   role: AssistantModelRole;
   messages: GatewayMessage[];
   tools?: GatewayToolDefinition[];
@@ -119,6 +121,8 @@ export type GatewayStreamEvent =
   | { type: "tool_call_delta"; id: string; jsonDelta: string }
   | { type: "tool_call_end"; id: string; name: string; input: unknown }
   | { type: "usage"; usage: AssistantUsage }
+  | { type: "response_metadata"; responseId: string }
+  | { type: "continuation"; provider: AssistantProvider; items: unknown[] }
   | { type: "finish"; reason: GatewayFinishReason };
 
 /* ─────────── Non-stream result ─────────── */
@@ -153,6 +157,7 @@ export interface GatewayAdapter {
 /* ─────────── Errors ─────────── */
 
 export type AssistantGatewayErrorCode =
+  | "budget_exceeded"
   | "invalid_config"
   | "unauthorized"
   | "rate_limited"

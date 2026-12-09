@@ -18,6 +18,7 @@ import {
   MAX_MESSAGE_LENGTH,
 } from "@/lib/assistant/config";
 import { checkAssistantRateLimit } from "@/lib/assistant/rate-limit";
+import { findReplayForClientMessage } from "@/lib/assistant/persist";
 import {
   getAssistantDailyQuota,
   logAssistantDailyLimitHit,
@@ -31,7 +32,7 @@ import type {
   AssistantChatContext,
   AssistantScreen,
 } from "@/lib/assistant/types";
-import type { AssistantGatewayError } from "@/lib/assistant/gateway-types";
+import { AssistantGatewayError } from "@/lib/assistant/gateway-types";
 import { assistantEventsToSseStream } from "../../../stream";
 import { resolveLocale, subjectFromSession } from "../../../shared";
 
@@ -176,14 +177,12 @@ function smokeDeps(): RunAssistantDeps | undefined {
     return {
       classifierFn,
       streamFn: async function* () {
-        const { AssistantGatewayError: GwErr } = await import(
-          "@/lib/assistant/gateway-types"
-        );
-        throw new GwErr({
+        // Same module instance under the Node 20 offline tsx runner.
+        throw new AssistantGatewayError({
           code: "provider_unavailable",
           message: "smoke: provider down",
           retryable: false,
-        }) as AssistantGatewayError;
+        });
       },
     };
   }
@@ -235,12 +234,12 @@ export async function POST(
 
     // 5. Лимиты — ПОСЛЕ replay-check: идемпотентный повтор (тот же
     // clientMessageId) не расходует ни burst, ни daily quota.
-    const existing = await findMessageByClientMessageId(
+    const replay = await findReplayForClientMessage(
       conversationId,
       parsed.clientMessageId,
       subject,
     );
-    if (!existing) {
+    if (replay.kind !== "complete") {
       // 5a. Burst rate-limit (существующий, in-memory): защита от всплесков.
       const rate = checkAssistantRateLimit(subject);
       if (!rate.allowed) {
