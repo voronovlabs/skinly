@@ -47,66 +47,104 @@ export function stripSegmentLabels(raw: string): string {
   return raw.replace(SEGMENT_LABEL_RE, "$1 ").replace(LEADING_FORM_LABEL_RE, "");
 }
 
-/** Маркетинговая проза — то, что не должно попадать в Ingredient. */
-const PROSE_MARKERS = /(this product|helps to|apply every|such as|способству|обеспечива|благодаря)/i;
+/**
+ * Прозаические/маркетинговые/usage ГЛАГОЛЫ (RU-стемы + EN). Ключевой сигнал
+ * различения: ИНГРЕДИЕНТ — имя существительное (химическое/ботаническое имя);
+ * глаголы действия («нанести», «увлажняет», «apply», «reduces») встречаются
+ * ТОЛЬКО в инструкциях и маркетинге. Язык здесь не важен — важна часть речи.
+ */
+const PROSE_VERB = new RegExp(
+  [
+    // EN usage / marketing
+    "\\b(appl(y|ied|ies)|rinse[sd]?|massage[sd]?|leaves?|leave|avoid(s|ed)?|repeat|lather|spread|dispense",
+    "|reduc(e|es|ed)|provid(e|es|ed)|moisturi[sz]e?s?|hydrate?s?|nourish(es|ed)?|protect(s|ed)?|helps?|contains?",
+    "|soothe?s?|improve?s?|smooth(s|es)?|restore?s?|strengthen(s)?|revitali[sz]e?s?|brighten(s)?|cleanse?s?",
+    "|exfoliate?s?|suitable|designed|formulated|promote?s?|deliver(s|ed)?|target(s|ed)?|boost(s|ed)?)\\b",
+    // RU verb stems (3rd person + imperative)
+    "|нане[сcзй]|нанос|распредел|массаж|массир|втира|смой|смыв|смыть|используй|используйте|используетс|наноси",
+    "|оставьте|оставить|избега|повтор|встряхн|вспень|взбива|дождит|похлопыв|промокн|растуш|впитыв|пройтись",
+    "|уменьша|обеспечива|увлажня|питает|питая|восстанавлива|защища|помога|содержит|содержа|способству",
+    "|придаёт|придает|действу|борется|устраня|разглажива|успока|стимулир|активиру|насыща|укрепля|тонизир",
+    "|отшелушива|наполня|дар(ит|ят|я)|делает|улучша|снижа|предотвраща|возвраща|нейтрализ|смягча|оживля|освежа",
+    "|работает|подходит|рекоменду|представля|созда[её]т|обладает|разработан|предназначен|порожда|переносит",
+  ].join(""),
+  "i",
+);
 
-/** Хотя бы один опознаваемый INCI-маркер. */
-const INCI_MARKERS =
-  /\b(aqua|water|eau|glycerin|glycerine|alcohol|dimethicone|caprylic|sodium|potassium|glycol|extract|seed oil|butter|[a-z]+ic acid|chloride|benzoate|phenoxyethanol|tocopher(ol|yl)|parfum|fragrance|cetearyl|cetyl|niacinamide|squalane|paraffinum|butyrospermum|carbomer|hyaluron|panthenol|xanthan|silica|oxide|ci ?\d{4,5})\b/i;
+/** Скобочные переводы/пояснения не считаем словами: «Aqua (Вода)» = 1 слово. */
+function stripParen(s: string): string {
+  return s.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+}
 
 /**
- * Пригоден ли состав для записи. Пустой/непригодный → ingredients = "na".
+ * Токен похож на ИНГРЕДИЕНТ (а не на фразу прозы): 1–6 слов (ботанические
+ * бывают длинными), без внутренней границы предложения и без глагола действия.
+ * Язык не важен — русское «натрия хлорид» так же валидно, как «Sodium Chloride».
+ */
+function isIngredientToken(t: string): boolean {
+  const s = stripParen(t);
+  if (!s) return false;
+  if (!/[a-zа-яё]/i.test(s)) return false; // должна быть буква
+  if (/[.!?]\s+[A-ZА-ЯЁ0-9]/.test(s)) return false; // фрагмент ≥2 предложений
+  const words = s.split(/\s+/).filter(Boolean);
+  if (words.length > 6) return false;
+  if (PROSE_VERB.test(s)) return false;
+  return true;
+}
+
+/** Ведущая метка секции («Состав пропитывающего лосьона:», «Ingredients:»). */
+const LEADING_LABEL_RE = /^[^:]{1,60}:\s*/;
+
+/**
+ * Разбиение по разделителям СПИСКА ингредиентов. Кроме `,` `;` учитываем
+ * `·` `•` `|` — некоторые бренды (Garnier, Fabrik) перечисляют INCI буллетами.
+ * Запятая между цифрами («1,2-Hexanediol») разделителем НЕ считается.
+ */
+function tokenizeList(t: string): string[] {
+  // Защищаем ТОЛЬКО запятую между цифрами («1,2-Hexanediol»); запятая после
+  // числа перед словом («CI 14720, CI 16255») — настоящий разделитель.
+  const SENT = "\u0000";
+  return t
+    .replace(/(?<=\d),(?=\d)/g, SENT)
+    .split(/[,;·•|]/)
+    .map((x) => x.split(SENT).join(",").trim())
+    .filter(Boolean);
+}
+
+/**
+ * Пригоден ли состав для записи в Ingredient — то есть ПОХОЖА ЛИ СТРОКА НА
+ * СПИСОК ИНГРЕДИЕНТОВ. Пустой/непохожий → ingredients = "na".
  *
- * ПОЧЕМУ НЕ isLikelyInci. Тот валидатор написан для враждебного окружения —
- * извлечения состава из HTML-страницы, где рядом лежит маркетинг и
- * инструкции. Здесь вход другой: выделенное поле `rawComposition`
- * структурированного источника. Замер на 612 товарах Магнита показал, что
- * isLikelyInci отклоняет 66 нормальных латинских составов:
+ * ЯЗЫКО-НЕЗАВИСИМО. Не требуем латиницы, конкретных ингредиентов (Aqua/…),
+ * процентов или минимума английских слов — это ломало реальные составы.
+ * Полностью русский INCI («Вода, натрия хлорид, глицерин…») принимается так
+ * же уверенно, как классический английский. Различаем список от прозы по
+ * СТРУКТУРЕ (разделители, короткие токены-существительные) и по ОТСУТСТВИЮ
+ * связного текста (границы предложений, глаголы действия), а не по алфавиту.
  *
- *   25  содержат «;»          — а это ЛЕГАЛЬНЫЙ разделитель INCI,
- *                               dm.norm_ingredients режет по [,;/]
- *   19  больше одной точки    — «C12-15 alkyl benzoate», «0.5%», сокращения
- *   15  слово «hydrated»      — ложное срабатывание APP_WORDS на реальном
- *                               ингредиенте «hydrated silica» (зубные пасты)
- *    4  меньше 3 запятых      — короткие, но настоящие составы
- *    3  слишком короткие
- *
- * Поэтому здесь свой валидатор под структурированный вход. Задача та же —
- * не пустить в Ingredient маркетинг и русскоязычные описания вида
- * «Комплекс пивных дрожжей, вытяжка красного перца» (в таблице уже 73 440
- * строк, см. docs/ingredient-dedup-plan.md), — но критерии соответствуют
- * реальному формату поля.
- *
- * Известное ограничение: составы, записанные кириллицей (транслитерация
- * INCI у части российских брендов), отклоняются. Это осознанно: отличить их
- * от русскоязычного маркетингового описания без словаря невозможно.
+ * Прежняя реализация (латиница-обязательна, `latin <= cyr → reject`,
+ * латинские INCI-маркеры) отклоняла ~272 полностью русских состава — все.
  */
 export function hasUsableComposition(raw: string | null): boolean {
   if (!raw) return false;
-  const t = stripSegmentLabels(raw).replace(/\s+/g, " ").trim();
+  let t = stripSegmentLabels(raw).replace(/\s+/g, " ").trim();
   if (t.length < 12) return false;
-  if (PROSE_MARKERS.test(t)) return false;
+  t = t.replace(LEADING_LABEL_RE, "");
 
-  // INCI — латиница. Кириллическое преобладание = описание, а не состав.
-  const latin = (t.match(/[a-z]/gi) ?? []).length;
-  const cyr = (t.match(/[а-яё]/gi) ?? []).length;
-  if (latin <= cyr) return false;
-
-  // Разделители те же, что у dm.norm_ingredients.
-  const tokens = t
-    .split(/[,;/]/)
-    .map((x) => x.trim())
-    .filter((x) => x.length >= 2 && x.length <= 200);
+  const tokens = tokenizeList(t);
   if (tokens.length < 3) return false;
 
-  // Проза распознаётся по длине токенов: ингредиент — это 1–4 слова,
-  // предложение — заметно больше.
-  const avgWords =
-    tokens.reduce((s, x) => s + x.split(/\s+/).length, 0) / tokens.length;
-  if (avgWords > 4) return false;
-
-  return INCI_MARKERS.test(t);
+  const ingredientLike = tokens.filter(isIngredientToken).length;
+  // Основное правило: ≥4 ингредиент-подобных токена и они — большинство
+  // (терпим хвост-claim «Без парабенов…» или одиночную прозу-примечание).
+  if (ingredientLike >= 4 && ingredientLike / tokens.length >= 0.6) return true;
+  // Короткий, но чистый список: все токены ингредиент-подобны.
+  if (ingredientLike >= 3 && ingredientLike === tokens.length) return true;
+  return false;
 }
+
+/** Псевдоним по смыслу — «строка похожа на список ингредиентов». */
+export const looksLikeIngredientList = hasUsableComposition;
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
 

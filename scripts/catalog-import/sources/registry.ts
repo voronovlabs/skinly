@@ -13,9 +13,11 @@
 
 import type { ImportSource } from "../types";
 import { magnitOlegonSource } from "./magnit-olegon";
+import { podrygkaSource } from "./podrygka";
 
 export const SOURCES: Readonly<Record<string, ImportSource>> = {
   [magnitOlegonSource.key]: magnitOlegonSource,
+  [podrygkaSource.key]: podrygkaSource,
 };
 
 export function getSource(key: string): ImportSource {

@@ -41,7 +41,12 @@ export interface WritePlanRow {
   /** Сколько связей ProductIngredient появится. */
   plannedLinks: number;
   /** Причина пропуска записи, если она не будет импортирована. */
-  skipped: "image_failed" | null;
+  skipped: "image_failed" | "duplicate_ean_in_input" | null;
+  /**
+   * Для duplicate_ean_in_input — externalId записи, которая забрала этот EAN.
+   * Позволяет разобрать, какой из товаров получил штрихкод.
+   */
+  eanTakenBy: string | null;
 }
 
 export interface WriteStats {
@@ -85,6 +90,17 @@ export interface WriteStats {
    * Отсутствие URL (`no_image`) импорт НЕ блокирует: возвращаться там не за чем.
    */
   skippedImageFailed: number;
+  /**
+   * Один и тот же EAN встречается у НЕСКОЛЬКИХ записей входного файла.
+   * Импортируется первая, остальные пропускаются.
+   *
+   * Это НЕ гонка процессов — это качество матчинга EAN на входе: OlegON
+   * присвоил один штрихкод разным товарам (например, разным ароматам одной
+   * линейки). Раньше такие записи попадали в `raceLost` и выглядели как
+   * «EAN занят другим процессом», что уводило диагностику в сторону.
+   */
+  duplicateEanInInput: number;
+  /** Настоящая гонка: EAN занят между match и записью ДРУГИМ процессом. */
   raceLost: number;
   errors: number;
   plan: WritePlanRow[];
@@ -107,6 +123,7 @@ export function emptyWriteStats(): WriteStats {
     skippedNotNew: 0,
     skippedNotAllowlisted: 0,
     skippedImageFailed: 0,
+    duplicateEanInInput: 0,
     raceLost: 0,
     errors: 0,
     plan: [],
@@ -139,6 +156,29 @@ export async function runWriteStages(args: {
     eligible.push(r.record);
   }
   stats.eligible = eligible.length;
+
+  /**
+   * Дубликаты EAN ВНУТРИ входа. Один штрихкод не может принадлежать двум
+   * товарам: первая запись забирает его, остальные пропускаются.
+   *
+   * Определяем ЗАРАНЕЕ, а не по факту отказа вставки, — иначе причина
+   * неотличима от настоящей гонки процессов.
+   */
+  const eanOwner = new Map<string, string>(); // ean → externalId первой записи
+  const duplicateOf = new Map<string, string>(); // externalId → externalId владельца
+  for (const rec of eligible) {
+    const owner = eanOwner.get(rec.ean);
+    if (owner) duplicateOf.set(rec.externalId, owner);
+    else eanOwner.set(rec.ean, rec.externalId);
+  }
+  if (duplicateOf.size > 0) {
+    log(
+      `[write] ⚠ ${duplicateOf.size} записей делят EAN с другими записями входа ` +
+        `(${eanOwner.size} уникальных EAN на ${eligible.length} записей). ` +
+        `Импортируется первая по каждому EAN — это качество матчинга OlegON, ` +
+        `а не конкуренция процессов.`,
+    );
+  }
 
   log(
     `[write] к импорту: ${eligible.length}` +
@@ -179,6 +219,7 @@ export async function runWriteStages(args: {
       // которые получатся при --apply.
       const ing = await planIngredients(prisma, record.compositionRaw);
       const imageFailed = images[i].status === "failed";
+      const dupOwner = duplicateOf.get(record.externalId) ?? null;
 
       stats.plan.push({
         externalId: record.externalId,
@@ -191,8 +232,23 @@ export async function runWriteStages(args: {
         newIngredients: ing.newCount,
         existingIngredients: ing.existingCount,
         plannedLinks: ing.tokens.length,
-        skipped: imageFailed ? "image_failed" : null,
+        skipped: dupOwner
+          ? "duplicate_ean_in_input"
+          : imageFailed
+            ? "image_failed"
+            : null,
+        eanTakenBy: dupOwner,
       });
+
+      // EAN уже забрала другая запись этого же входа. Не гонка — дубликат.
+      if (dupOwner) {
+        stats.duplicateEanInInput++;
+        log(
+          `[write] ${record.externalId}: EAN ${record.ean} уже присвоен записи ` +
+            `${dupOwner} из этого же входа — пропуск (DUPLICATE_EAN_IN_INPUT)`,
+        );
+        continue;
+      }
 
       // Картинка была, но не скачалась → не импортируем запись вовсе.
       // Так она останется NEW и следующий прогон повторит загрузку.
@@ -233,8 +289,13 @@ export async function runWriteStages(args: {
       });
 
       if (!written) {
+        // Сюда попадаем только если EAN заняли МЕЖДУ match и записью, причём
+        // не записью этого же входа (те отсеяны выше). Это настоящая гонка.
         stats.raceLost++;
-        log(`[write] ${record.externalId}: EAN ${record.ean} занят другим процессом — пропуск`);
+        log(
+          `[write] ${record.externalId}: EAN ${record.ean} занят другим ПРОЦЕССОМ ` +
+            `между проверкой и записью — пропуск`,
+        );
         continue;
       }
 

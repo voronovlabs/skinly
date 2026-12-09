@@ -107,6 +107,105 @@ export async function writeReport(
   await fs.writeFile(path.join(dir, "report.md"), renderMarkdown(report, candidates), "utf-8");
 }
 
+/* ═══════════════════════════ audit.jsonl ═══════════════════════════ */
+
+/**
+ * Предполагаемое действие импорта в терминах ручной проверки. Считается ИЗ
+ * outcome + state, чтобы аудит читался без знания внутренней модели.
+ */
+export type PlannedAction =
+  | "CREATE"             // NEW, ничего в БД нет → будет создан Product/raw/ingredients
+  | "COMPLETE_PARTIAL"   // наш товар уже есть, но не все стадии (raw/ingredients) выполнены
+  | "MATCH_EXISTING"     // товар уже импортирован (тиры 1–3), делать нечего
+  | "POSSIBLE_DUPLICATE" // тиры 4–5: похож на существующий, требует ручного решения
+  | "SKIP"               // EAN_CONFLICT и прочие блокирующие исходы
+  | "ERROR";
+
+export function plannedAction(r: MatchResult): PlannedAction {
+  switch (r.outcome) {
+    case "NEW":
+      return r.state.lifecycle === "PARTIAL" ? "COMPLETE_PARTIAL" : "CREATE";
+    case "EXISTS_BY_BARCODE":
+    case "EXISTS_BY_EXTERNAL_ID":
+    case "PLACEHOLDER_UPGRADE":
+      return r.state.lifecycle === "PARTIAL" ? "COMPLETE_PARTIAL" : "MATCH_EXISTING";
+    case "SUSPECT_DUPLICATE":
+    case "REVIEW_CANDIDATE":
+      return "POSSIBLE_DUPLICATE";
+    case "EAN_CONFLICT":
+      return "SKIP";
+    default:
+      return "ERROR";
+  }
+}
+
+/** Строка audit.jsonl: всё, что нужно для ручной проверки одной записи. */
+export function auditLine(r: MatchResult): Record<string, unknown> {
+  const rec = r.record;
+  return {
+    source: rec.sourceKey,
+    externalId: rec.externalId,
+    ean: rec.eanIsPlaceholder ? null : rec.ean,
+    placeholderBarcode: rec.eanIsPlaceholder ? rec.ean : null,
+    pageUrl: rec.pageUrl,
+    normalized: {
+      brand: rec.brand,
+      name: rec.name,
+      category: rec.category,
+      categoryHint: rec.categoryHint,
+      breadcrumbs: rec.breadcrumbs,
+      hasDescription: !!rec.descriptionRu,
+      descriptionLen: rec.descriptionRu?.length ?? 0,
+      hasIngredients: !!rec.compositionRaw,
+      ingredientsLen: rec.compositionRaw?.length ?? 0,
+      ingredientsPreview: rec.compositionRaw ? rec.compositionRaw.slice(0, 160) : null,
+      imageUrl: rec.sourceImageUrl,
+      emoji: rec.emoji,
+    },
+    raw: rec.raw,
+    dedup: {
+      outcome: r.outcome,
+      confidence: r.confidence,
+      reason: r.reason,
+      candidate: r.existing,
+    },
+    state: r.state,
+    plannedAction: plannedAction(r),
+  };
+}
+
+/**
+ * audit.jsonl — по ВСЕМ записям прогона (candidates.jsonl — только BLOCKED).
+ * Нужен для ручной проверки качества до массового импорта: исходные данные
+ * источника, нормализованные поля, кандидат-дубль, причина, уверенность,
+ * предполагаемое действие.
+ */
+export async function writeAudit(dir: string, results: readonly MatchResult[]): Promise<string> {
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, "audit.jsonl");
+  const lines = results.map((r) => JSON.stringify(auditLine(r)));
+  await fs.writeFile(file, lines.length ? lines.join("\n") + "\n" : "", "utf-8");
+  return file;
+}
+
+/** Компактная строка для консоли dry-run (одна на запись). */
+export function auditConsoleLine(r: MatchResult): string {
+  const rec = r.record;
+  const flags = [
+    rec.compositionRaw ? "inci✓" : "inci✗",
+    rec.descriptionRu ? "desc✓" : "desc✗",
+    rec.sourceImageUrl ? "img✓" : "img✗",
+  ].join(" ");
+  const cand = r.existing
+    ? ` → [${r.existing.source}] ${r.existing.brand} | ${r.existing.name.slice(0, 50)} (${r.existing.barcode})`
+    : "";
+  return (
+    `${plannedAction(r).padEnd(18)} ${r.outcome.padEnd(22)} ${rec.externalId.padEnd(10)} ` +
+    `${flags}  ${rec.brand} | ${rec.name.slice(0, 70)}${cand}` +
+    (r.outcome === "REVIEW_CANDIDATE" ? ` sim=${r.confidence.toFixed(2)}` : "")
+  );
+}
+
 function renderMarkdown(r: RunReport, candidates: readonly MatchResult[]): string {
   const L: string[] = [];
   L.push(`# Импорт каталога — ${r.source}`);
@@ -213,6 +312,7 @@ function renderMarkdown(r: RunReport, candidates: readonly MatchResult[]): strin
     L.push(`| Пропущено: не NEW | ${r.write.skippedNotNew} |`);
     L.push(`| Пропущено: вне allowlist | ${r.write.skippedNotAllowlisted} |`);
     L.push(`| **Пропущено: не скачалось изображение** | ${r.write.skippedImageFailed} |`);
+    L.push(`| **Пропущено: EAN дублируется во входе** | ${r.write.duplicateEanInInput} |`);
     L.push(`| Ingredient уже есть в каталоге | ${r.write.ingredientsExisting} |`);
     L.push(`| Без пригодного состава (na) | ${r.write.ingredientsNa} |`);
     L.push(`| Изображений скачано (файл записан) | ${r.write.images.downloaded} |`);
@@ -238,6 +338,16 @@ function renderMarkdown(r: RunReport, candidates: readonly MatchResult[]): strin
       );
       L.push("");
     }
+    if (r.write.duplicateEanInInput > 0) {
+      L.push(
+        `> ⚠️ **${r.write.duplicateEanInInput} записей делят EAN с другими записями ` +
+          `входного файла.** Импортирована первая по каждому штрихкоду. Это не ` +
+          `конкуренция процессов, а качество матчинга: источник EAN присвоил один ` +
+          `штрихкод разным товарам. Смотрите колонку «EAN забрал» в построчном ` +
+          `плане — там указано, какая запись получила штрихкод.`,
+      );
+      L.push("");
+    }
     if (r.write.images.no_image > 0) {
       L.push(
         `> ${r.write.images.no_image} товаров без URL изображения — импорт не ` +
@@ -251,14 +361,14 @@ function renderMarkdown(r: RunReport, candidates: readonly MatchResult[]): strin
       L.push(`### Построчный план (${r.write.plan.length})`);
       L.push("");
       L.push(
-        "| externalId | EAN | Категория | Изображение | INCI-токенов | Новых Ingredient | Уже есть | Связей | Пропуск |",
+        "| externalId | EAN | Категория | Изображение | INCI-токенов | Новых Ingredient | Уже есть | Связей | Пропуск | EAN забрал |",
       );
-      L.push("|---|---|---|---|---:|---:|---:|---:|---|");
+      L.push("|---|---|---|---|---:|---:|---:|---:|---|---|");
       for (const p of r.write.plan) {
         L.push(
           `| ${p.externalId} | ${p.ean} | ${p.category} | ${p.imageStatus} | ` +
             `${p.inciTokens} | ${p.newIngredients} | ${p.existingIngredients} | ` +
-            `${p.plannedLinks} | ${p.skipped ?? "—"} |`,
+            `${p.plannedLinks} | ${p.skipped ?? "—"} | ${p.eanTakenBy ?? "—"} |`,
         );
       }
       L.push("");

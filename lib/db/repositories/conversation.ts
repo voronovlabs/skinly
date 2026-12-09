@@ -190,7 +190,7 @@ export async function createUserMessage(
         // вдвоём. Лок снимается автоматически на commit/rollback.
         // Отказ происходит ДО insert — сообщение не сохраняется и не
         // отклоняется «задним числом».
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`assistant-daily:${args.subject.userId}`}, 0))`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`assistant-daily:${args.subject.userId}`}, 0))`;
         const used = await tx.assistantMessage.count({
           where: {
             role: AssistantRole.USER,

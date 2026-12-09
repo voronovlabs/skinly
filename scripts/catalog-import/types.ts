@@ -62,8 +62,12 @@ export interface ResolveStats {
 /**
  * Единица импорта. Всё, что нужно pipeline, — и ничего больше.
  *
- * Инвариант: сюда попадают ТОЛЬКО записи с валидным EAN. Фильтрация по
- * статусу матчинга и checksum — ответственность адаптера.
+ * Инвариант: `ean` — либо валидный EAN (проверен адаптером; фильтрация по
+ * статусу матчинга и checksum — его ответственность), либо, для источников
+ * без штрихкодов, баркод-плейсхолдер `<placeholderBarcodePrefix><externalId>`
+ * с явным `eanIsPlaceholder: true`. Плейсхолдер занимает `Product.barcode`
+ * (он NOT NULL UNIQUE) до отдельного этапа поиска EAN — ровно так уже живут
+ * `mc:`-товары Магнита; апгрейд на настоящий EAN делает тир 3 матчера.
  */
 export interface CanonicalImportRecord {
   sourceKey: string;
@@ -74,8 +78,16 @@ export interface CanonicalImportRecord {
    * Обязан быть детерминированным (sha1 от ключей), НЕ номером строки.
    */
   externalIdSynthetic: boolean;
-  /** Валидный EAN-8/12/13/14. Проверен адаптером. */
+  /** Валидный EAN-8/12/13/14 — либо баркод-плейсхолдер (см. eanIsPlaceholder). */
   ean: string;
+  /**
+   * true → `ean` не настоящий штрихкод, а плейсхолдер источника без EAN.
+   * Матчер не считает такую запись «носителем EAN»: найденный по
+   * source+externalId (или по плейсхолдеру) товар — это EXISTS_BY_EXTERNAL_ID,
+   * а не EAN_CONFLICT/PLACEHOLDER_UPGRADE, даже если у него уже настоящий
+   * штрихкод. Отсутствие/false — поведение EAN-источников не меняется.
+   */
+  eanIsPlaceholder?: boolean;
 
   brand: string;
   name: string;

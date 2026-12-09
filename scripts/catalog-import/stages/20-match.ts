@@ -15,7 +15,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { isLikelyInci } from "../../caretobeauty/parser";
+import { hasUsableComposition } from "./60-ingredients";
 import { VERIFY_BATCH } from "../config";
 import { Ledger } from "../lib/ledger";
 import { findDuplicateCandidates, matchIdentity } from "../lib/matcher";
@@ -161,7 +161,10 @@ export async function runMatchStage(args: {
  * а не "missing".
  */
 function hasValidComposition(raw: string | null): boolean {
-  return isLikelyInci(raw);
+  // Единый язык-независимый валидатор со стадией 60 (запись Ingredient):
+  // match-state и write-state не должны расходиться, а русский/mixed INCI
+  // обязан приниматься так же, как английский (см. 60-ingredients.ts).
+  return hasUsableComposition(raw);
 }
 
 function bumpMatch(s: MatchStats, r: MatchResult): void {

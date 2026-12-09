@@ -16,7 +16,14 @@
  *                              внутри транзакции — глобальные настройки
  *                              PostgreSQL не меняются
  *   --dup-batch-size N         размер батча поиска дублей (дефолт 400)
+ *   --print-records            печатать строку по каждой записи (dry-run);
+ *                              по умолчанию — если записей ≤ 50
  *   --quiet                    меньше логов
+ *
+ * Отчёт прогона: reports/catalog-import/<source>-<runId>/
+ *   summary.json, report.md, candidates.jsonl (BLOCKED), write-plan.jsonl,
+ *   audit.jsonl — по КАЖДОЙ записи: исходные данные, нормализованные поля,
+ *   кандидат-дубль, причина, уверенность, предполагаемое действие.
  */
 
 import { parseArgs } from "node:util";
@@ -24,9 +31,11 @@ import { randomUUID } from "node:crypto";
 import { closeDb, getPrisma } from "./lib/db";
 import { Ledger } from "./lib/ledger";
 import {
+  auditConsoleLine,
   emptyAliasEanStats,
   emptyMatchStats,
   emptyStateStats,
+  writeAudit,
   writeReport,
 } from "./lib/report";
 import { loadManualDecisions } from "./lib/manual-decisions";
@@ -89,6 +98,7 @@ async function main(): Promise<void> {
       allowlist: { type: "string" },
       "image-concurrency": { type: "string", default: "4" },
       quiet: { type: "boolean", default: false },
+      "print-records": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
     },
   });
@@ -185,6 +195,15 @@ async function main(): Promise<void> {
     log,
   });
 
+  /* ── построчный вывод для ручной проверки (dry-run небольшой выборки) ── */
+
+  if (values["print-records"] || stage.results.length <= 50) {
+    log(`\n─── Записи (${stage.results.length}) ───`);
+    log(`${"действие".padEnd(18)} ${"исход".padEnd(22)} ${"id".padEnd(10)} флаги  brand | name → кандидат`);
+    for (const r of stage.results) log(auditConsoleLine(r));
+    log("");
+  }
+
   /* ── Stage 30–60: запись ── */
 
   let write = emptyWriteStats();
@@ -223,6 +242,7 @@ async function main(): Promise<void> {
   /* ── отчёт ── */
 
   const dir = reportDir(source.key, runId);
+  await writeAudit(dir, stage.results);
   await writeReport(
     dir,
     {

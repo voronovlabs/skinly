@@ -14,6 +14,12 @@
  * Тиры 4–5 НИКОГДА не мержат автоматически — политика merge-caretobeauty.ts
  * и merge-inn-skin.ts, где --apply запрещён по умолчанию.
  *
+ * Источники без EAN (record.eanIsPlaceholder): тиры 1 и 3 неприменимы —
+ * у записи нет штрихкода, который можно найти или которым можно апгрейдить.
+ * Свой товар ищется по плейсхолдеру / source+externalId → EXISTS_BY_EXTERNAL_ID
+ * (в т.ч. если ему уже присвоили настоящий EAN другим этапом), иначе — тиры
+ * 4–5 и NEW. Поведение EAN-источников не меняется.
+ *
  * Ключи считаются теми же функциями dm.brand_key / dm.name_key /
  * dm.extract_volume, что и весь каталог: собственная нормализация здесь
  * означала бы расхождение ключей с dm.dm_products.
@@ -48,6 +54,24 @@ export function matchIdentity(
   const placeholderRow = placeholderPrefix
     ? (facts.byPlaceholder.get(`${placeholderPrefix}${record.externalId}`) ?? null)
     : null;
+
+  /* ── источник без EAN: только «наш ли это товар» ── */
+  if (record.eanIsPlaceholder) {
+    const ourRow = placeholderRow ?? byExternal;
+    if (ourRow) {
+      const upgraded =
+        placeholderPrefix && !ourRow.barcode.startsWith(placeholderPrefix);
+      return {
+        outcome: "EXISTS_BY_EXTERNAL_ID",
+        existing: ourRow,
+        confidence: 1,
+        reason: upgraded
+          ? `Товар этого источника уже импортирован (barcode ${ourRow.barcode} — уже настоящий EAN)`
+          : "Товар этого источника уже импортирован (плейсхолдер-баркод)",
+      };
+    }
+    return { outcome: "NEW", existing: null, confidence: 1, reason: "Не найден (источник без EAN)" };
+  }
 
   /* ── тир 1: EAN уже в каталоге ── */
   if (eanOwner) {
