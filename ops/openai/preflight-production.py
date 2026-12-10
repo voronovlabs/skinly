@@ -24,7 +24,7 @@ db=json.loads(get(['docker','inspect','skinly-postgres']))[0]
 assert any(m['Destination']=='/var/lib/postgresql/data' and m['Source']=='/srv/skinly/postgres' for m in db['Mounts']),'Unexpected production database mount'
 env=os.environ.copy();env.update(SKINLY_RELEASE_IMAGE=manifest['images']['web']['tag'],SKINLY_TOOLS_IMAGE=manifest['images']['tools']['tag'],OPENAI_ENV_FILE=str(key),ASSISTANT_ENABLED='false',SKINLY_ASSISTANT_BUDGET_USD='9.90')
 cmd=['docker','compose','-p','skinly','--project-directory',str(prod),'--env-file',str(prod/'.env'),'-f',str(prod/'docker-compose.yml'),'-f',str(prod/'docker-compose.prod.yml'),'-f',str(rc/'docker-compose.openai.yml'),'-f',str(rc/'ops/openai/docker-compose.release.yml')]
-c=json.loads(get(cmd+['config','--format','json'],env))
+c=json.loads(get(cmd+['--profile','release','config','--format','json'],env))
 w=c['services']['web'];assert w['image']==manifest['images']['web']['tag']
 assert any(str(x.get('published'))=='3000' and x.get('host_ip')=='127.0.0.1' for x in w['ports']),'Web must remain loopback-only'
 assert w['environment']['ASSISTANT_ENABLED']=='false'
