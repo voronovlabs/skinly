@@ -54,12 +54,13 @@ const GUEST_PROFILE: SkinProfileDTO = {
   completion: 80,
 };
 
-async function ensureIngredient(inci: string): Promise<string> {
+async function ensureIngredient(inci: string, owned: Set<string>): Promise<string> {
   const existing = await prisma.ingredient.findUnique({ where: { inci } });
   if (existing) return existing.id;
   const created = await prisma.ingredient.create({
     data: { inci, displayNameRu: inci, displayNameEn: inci },
   });
+  owned.add(created.id);
   return created.id;
 }
 
@@ -82,23 +83,16 @@ export async function createEvalFixtures(): Promise<EvalFixtures> {
     },
   });
 
+  const ownedIngredients = new Set<string>();
   const inci = Object.fromEntries(
     await Promise.all(
       ["Aqua", "Niacinamide", "Parfum", "Glycerin"].map(async (n) => [
         n,
-        await ensureIngredient(n),
+        await ensureIngredient(n, ownedIngredients),
       ]),
     ),
   ) as Record<string, string>;
-  // Ингредиенты могли существовать до нас — created отслеживаем для cleanup.
-  const preExisting = new Set(
-    (
-      await prisma.ingredient.findMany({
-        where: { inci: { in: Object.keys(inci) }, createdAt: { lt: new Date(Date.now() - 60_000) } },
-        select: { id: true },
-      })
-    ).map((i) => i.id),
-  );
+  // Delete only rows created by this fixture, never inferred from timestamps.
 
   const link = (name: string, position: number) => ({
     position,
@@ -243,7 +237,7 @@ export async function createEvalFixtures(): Promise<EvalFixtures> {
       });
       await prisma.product.deleteMany({ where: { name: { contains: runId } } });
       for (const [name, id] of Object.entries(inci)) {
-        if (!preExisting.has(id)) {
+        if (ownedIngredients.has(id)) {
           await prisma.ingredient.delete({ where: { id } }).catch(() => {});
         }
         void name;

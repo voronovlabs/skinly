@@ -84,18 +84,20 @@ async function main(): Promise<void> {
         .slice(0, limit);
     }
 
-    const fixtures = await createEvalFixtures();
-    try {
-      for (const c of cases) {
+    for (const c of cases) {
+      // Independent cases must not exhaust another case's durable daily quota.
+      // Keep the real 20-message limit; give each case its own disposable subject.
+      const fixtures = await createEvalFixtures();
+      try {
         const liveCase = live ? { ...c, mockModel: undefined } : c;
         const r = await runGoldenCase(liveCase, fixtures, { judge });
         results.push(r);
         const mark = r.status === "passed" ? "✓" : r.status === "failed" ? "✗" : "⤳";
         console.log(`  ${mark} ${r.id} (${r.durationMs}ms)`);
         if (failFast && r.status === "failed") break;
+      } finally {
+        await fixtures.cleanup();
       }
-    } finally {
-      await fixtures.cleanup();
     }
   }
 
