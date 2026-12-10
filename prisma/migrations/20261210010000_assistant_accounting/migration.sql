@@ -8,7 +8,7 @@ CREATE TABLE "AssistantGeneration" (
  CONSTRAINT "AssistantGeneration_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 CREATE INDEX "AssistantGeneration_subjectKey_createdAt_idx" ON "AssistantGeneration"("subjectKey","createdAt");
-CREATE INDEX "AssistantGeneration_conversationId_clientMessageId_createdAt_idx" ON "AssistantGeneration"("conversationId","clientMessageId","createdAt");
+CREATE INDEX "AssistantGeneration_conversationId_clientMessageId_createdA_idx" ON "AssistantGeneration"("conversationId","clientMessageId","createdAt");
 CREATE INDEX "AssistantGeneration_conversationId_status_leaseUntil_idx" ON "AssistantGeneration"("conversationId","status","leaseUntil");
 CREATE TABLE "AssistantModelCall" (
  "id" TEXT NOT NULL PRIMARY KEY, "generationId" TEXT NOT NULL,

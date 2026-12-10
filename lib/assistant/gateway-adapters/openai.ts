@@ -2,20 +2,21 @@ import OpenAI from "openai";
 import type { ResponseInputItem, ResponseCreateParamsStreaming } from "openai/resources/responses/responses";
 import { AssistantGatewayError, gatewayErrorFromStatus, type GatewayAdapter, type ResolvedGatewayRequest, type GatewayStreamEvent } from "../gateway-types";
 import { collectStreamToCompletion } from "./shared";
+import { minimizeToolData, minimizeToolOutput, redactOutboundText } from "../privacy";
 
 /** Backend-only Responses API. No hosted tools, remote state, or SDK retries. */
 export function openAiRequestBody(req: ResolvedGatewayRequest): ResponseCreateParamsStreaming {
   const input: ResponseInputItem[] = [];
   for (const m of req.messages) {
-    if (m.role === "system") input.push({ role: "system", content: m.content });
-    else if (m.role === "tool") input.push({ type: "function_call_output", call_id: m.toolCallId, output: m.content });
+    if (m.role === "system") input.push({ role: "system", content: redactOutboundText(m.content) });
+    else if (m.role === "tool") input.push({ type: "function_call_output", call_id: m.toolCallId, output: minimizeToolOutput(m.content) });
     else if (m.role === "assistant" && m.providerState?.provider === "openai") {
       // Preserve reasoning + function calls in order, transiently within this turn.
       input.push(...m.providerState.items as ResponseInputItem[]);
     } else {
       for (const b of m.content) {
-        if (b.type === "text") input.push({ role: m.role, content: b.text });
-        else input.push({ type: "function_call", call_id: b.id, name: b.name, arguments: JSON.stringify(b.input) });
+        if (b.type === "text") input.push({ role: m.role, content: redactOutboundText(b.text) });
+        else input.push({ type: "function_call", call_id: b.id, name: b.name, arguments: JSON.stringify(minimizeToolData(b.input)) });
       }
     }
   }

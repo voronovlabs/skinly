@@ -1,0 +1,37 @@
+# Release input: immutable Node base + package-lock + committed source tree.
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS base
+RUN apk add --no-cache libc6-compat openssl
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+
+FROM base AS deps
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+RUN npm ci --ignore-scripts --no-audit --no-fund
+RUN ./node_modules/.bin/prisma generate
+
+FROM deps AS builder
+COPY . .
+ARG SKINLY_RELEASE_ID
+ENV SKINLY_RELEASE_ID=$SKINLY_RELEASE_ID
+RUN test -n "$SKINLY_RELEASE_ID" && npm run build
+
+FROM deps AS tools
+COPY . .
+ENV NODE_ENV=production
+CMD ["node", "--version"]
+
+FROM base AS runner
+ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
+ARG SKINLY_RELEASE_ID
+LABEL org.opencontainers.image.revision=$SKINLY_RELEASE_ID
+RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/@prisma/client ./node_modules/@prisma/client
+USER nextjs
+EXPOSE 3000
+CMD ["node", "server.js"]

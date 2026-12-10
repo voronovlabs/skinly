@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { beginGeneration, finishGeneration, countDailyAttempts, reserveModelCall, generationUsage } from "@/lib/assistant/accounting";
 import { completeAssistantModel, streamAssistantModel } from "@/lib/assistant/gateway";
 import { openAiRequestBody } from "@/lib/assistant/gateway-adapters/openai";
+import { minimizeToolOutput, redactOutboundText } from "@/lib/assistant/privacy";
 import { usageCost, reserveCost, monthlyBudgetNanoUsd } from "@/lib/assistant/pricing";
 import { runAssistant } from "@/lib/assistant/orchestrator";
 import { runToolLoop } from "@/lib/assistant/tool-loop";
@@ -38,10 +39,10 @@ let passed=0;
 function check(name:string, fn:()=>void){fn();passed++;console.log(`PASS ${name}`);}
 const usage = {input_tokens:100,output_tokens:30,total_tokens:130,input_tokens_details:{cached_tokens:20,cache_write_tokens:0},output_tokens_details:{reasoning_tokens:4}};
 const event=(type:string, fields:object)=>`event: ${type}\ndata: ${JSON.stringify({type,...fields})}\n\n`;
-function response(text:string, opts:{tool?:boolean; malformed?:boolean; incomplete?:boolean; truncated?:boolean}={}):Response {
+function response(text:string, opts:{tool?:boolean; malformed?:boolean; incomplete?:boolean; truncated?:boolean; usage?:object}={}):Response {
   const output=opts.tool?[{type:"reasoning",id:"rs_1",summary:[],encrypted_content:"opaque-test-state"},{type:"function_call",id:"fc_1",call_id:"call_1",name:"get_user_profile",arguments:opts.malformed?"{bad":"{}",status:"completed"}]:[{type:"message",id:"msg_1",role:"assistant",status:"completed",content:[{type:"output_text",text,annotations:[]}]}];
   const terminal=opts.incomplete?"response.incomplete":"response.completed";
-  const data=event("response.created",{response:{id:"resp_mock"}})+(opts.tool?event("response.output_item.added",{output_index:1,item:output[1]}):event("response.output_text.delta",{delta:text,item_id:"msg_1",output_index:0,content_index:0}))+(!opts.truncated?event(terminal,{response:{id:"resp_mock",model:"test",status:opts.incomplete?"incomplete":"completed",usage,output}}):"");
+  const data=event("response.created",{response:{id:"resp_mock"}})+(opts.tool?event("response.output_item.added",{output_index:1,item:output[1]}):event("response.output_text.delta",{delta:text,item_id:"msg_1",output_index:0,content_index:0}))+(!opts.truncated?event(terminal,{response:{id:"resp_mock",model:"test",status:opts.incomplete?"incomplete":"completed",usage:opts.usage??usage,output}}):"");
   return new Response(data,{headers:{"content-type":"text/event-stream"}});
 }
 async function fixture(tag:string){
@@ -56,6 +57,8 @@ async function ticket(f:Awaited<ReturnType<typeof fixture>>, clientMessageId=cry
 }
 const request:GatewayRequest={role:"main",messages:[{role:"system",content:"You help with skincare."},{role:"user",content:[{type:"text",text:"hello"}]}]};
 async function main(){
+  check("outbound contact/secret redaction preserves barcode",()=>{const s=redactOutboundText("privacy-canary@example.invalid +7 (999) 123-45-67 sk-mock-secret-value-123456789 barcode 4601234567890");assert(!s.includes("privacy-canary"));assert(!s.includes("999"));assert(!s.includes("sk-mock"));assert(s.includes("4601234567890"));});
+  check("tool output omits identity fields but keeps product and skin context",()=>{const s=JSON.parse(minimizeToolOutput(JSON.stringify({userId:"private",email:"private@example.invalid",factId:"private-fact",productId:"catalog",name:"Product name",skinType:"dry"})));assert.equal(s.userId,undefined);assert.equal(s.factId,undefined);assert.equal(s.productId,"catalog");assert.equal(s.skinType,"dry");});
   check("prices include cached input and reasoning already in output",()=>assert.equal(usageCost("gpt-5.4-mini-2026-03-17",{inputTokens:100,outputTokens:30,cachedInputTokens:20,reasoningTokens:4}),196500n));
   check("cache-write 30m and 12h pricing",()=>assert.equal(usageCost("gpt-6-luna",{inputTokens:100,outputTokens:10,cachedInputTokens:20,cacheWriteInputTokens:30,cacheWrite12hInputTokens:10}),15200n));
   check("daily env cannot raise limit above 20",()=>{process.env.ASSISTANT_DAILY_MESSAGE_LIMIT="999";assert.equal(assistantDailyMessageLimit(),20);delete process.env.ASSISTANT_DAILY_MESSAGE_LIMIT;});
@@ -66,6 +69,12 @@ async function main(){
   check("backend request no storage, standard tier and no temperature",()=>{const b=requests.at(-1)!;assert.equal(b.store,false);assert.equal(b.service_tier,"default");assert(!("temperature" in b));});
   let call=await prisma.assistantModelCall.findFirstOrThrow({where:{generationId:id}});
   check("durable cost and provider response ID",()=>{assert.equal(call.estimatedCostNanoUsd,196500n);assert.equal(call.providerResponseId,"resp_mock");});
+  await finishGeneration(id);
+
+  id=await ticket(f);responder=()=>response("ok",{usage:{...usage,input_tokens_details:{cached_tokens:20,cache_write_tokens:30,cache_write_tokens_details:{ttl_30m_tokens:20,ttl_12h_tokens:10}}}});
+  await completeAssistantModel({...request,role:"small",generationId:id});
+  call=await prisma.assistantModelCall.findFirstOrThrow({where:{generationId:id}});
+  check("SDK cache 30m/12h and reasoning persist without double charging",()=>{assert.equal(call.cachedInputTokens,20);assert.equal(call.cacheWriteInputTokens,30);assert.equal(call.cacheWrite12hInputTokens,10);assert.equal(call.reasoningTokens,4);assert.equal(call.estimatedCostNanoUsd,25200n);});
   await finishGeneration(id);
 
   id=await ticket(f);let round=0;responder=()=>response("Можно начать с мягкого очищения.",{tool:round++===0});
