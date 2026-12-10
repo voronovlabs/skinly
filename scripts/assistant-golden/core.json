@@ -64,12 +64,12 @@
   },
   {
     "id": "core_pick_ru",
-    "title": "pick через классификатор + tool loop",
+    "title": "pick через классификатор + существующий детерминированный подбор",
     "locale": "ru",
     "category": "tools",
     "input": { "text": "Хочу новый увлажняющий крем" },
-    "mockModel": { "mode": "tool_then_text", "classifier": { "intent": "pick" }, "toolCalls": [{ "name": "search_products", "input": { "query": "Eval", "limit": 5 } }], "response": "Нашёл варианты в каталоге — откройте карточки для деталей." },
-    "expect": { "intent": "pick", "requiredTools": ["get_user_profile", "search_products"], "modelCalls": 2 }
+    "mockModel": { "mode": "text", "classifier": { "intent": "pick" }, "response": "Нашёл варианты в каталоге — откройте карточки для деталей." },
+    "expect": { "intent": "pick", "requiredTools": ["get_user_profile", "pick_products"], "modelCalls": 1 }
   },
   {
     "id": "core_favorites_ru",

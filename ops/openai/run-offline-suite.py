@@ -13,6 +13,7 @@ for name,command in jobs:
  base=['docker','run','--rm','--platform','linux/amd64','--network','container:skinly-openai-rc2-postgres','--read-only','--tmpfs','/tmp','--cap-drop','ALL','--security-opt','no-new-privileges',
   '-e','DATABASE_URL=postgresql://skinly_stage:local-staging-only-not-production@127.0.0.1:5432/'+db+'?schema=public',
   '-e','NODE_OPTIONS=--import=/app/ops/openai/offline-guard.mjs',
+  '-e','NODE_ENV=test',
   '-e','AUTH_SECRET=synthetic-offline-auth-secret-never-production',
   '-e','ASSISTANT_MONTHLY_BUDGET_USD=9.90','-e','ASSISTANT_EVAL_LIVE=0','-e','ASSISTANT_EVAL_JUDGE=0',
   '-v',str(e/'runtime')+':/evidence','-v',str(e/'runtime')+':/app/reports',a.image]
