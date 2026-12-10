@@ -18,6 +18,11 @@ RUN test -n "$SKINLY_RELEASE_ID" && npm run build
 
 FROM deps AS tools
 COPY . .
+# Private release archives may have 0600 source files. Tools must remain readable
+# by the invoking non-root UID without adding DAC_OVERRIDE to smoke containers.
+RUN find /app -path /app/node_modules -prune -o -type d -exec chmod 755 {} \; -o -type f -exec chmod 644 {} \;
+ARG SKINLY_RELEASE_ID
+LABEL org.opencontainers.image.revision=$SKINLY_RELEASE_ID
 ENV NODE_ENV=production
 CMD ["node", "--version"]
 

@@ -34,13 +34,50 @@ function invalid(): AssistantGatewayError {
   return new AssistantGatewayError({ code: "invalid_response", message: "[gateway:openai] incomplete or invalid response", provider: "openai", retryable: false });
 }
 
+// Codes are metadata only. Never retain free-form messages, params or response bodies.
+function safeCode(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(value) ? value : undefined;
+}
+const VALIDATION_CODES = new Set([
+  "invalid_function_parameters", "invalid_json_schema", "invalid_schema",
+  "invalid_value", "invalid_type", "missing_required_parameter", "unknown_parameter",
+  "unsupported_parameter", "unsupported_value", "context_length_exceeded",
+  "string_above_max_length", "array_above_max_length", "model_not_found",
+]);
+function providerError(error: { code?: unknown; type?: unknown; status?: number }, responseStarted: boolean): AssistantGatewayError {
+  const providerCode = safeCode(error.code);
+  const providerType = safeCode(error.type);
+  const validation = providerCode !== undefined && VALIDATION_CODES.has(providerCode);
+  // The SDK throws APIError with undefined status for nested SSE error payloads.
+  // Do not invent HTTP 400. A generic type alone is insufficient to release money.
+  const validationType = providerType === "invalid_request_error" && !["invalid_api_key", "rate_limit_exceeded"].includes(providerCode ?? "");
+  if (validation || (error.status === undefined && validationType)) {
+    return new AssistantGatewayError({ code: "invalid_response", message: "[gateway:openai] request validation failed", provider: "openai",
+      status: error.status, providerCode, retryable: false,
+      requestRejected: !responseStarted && (error.status === undefined ? validation : [400, 422].includes(error.status)) });
+  }
+  if (error.status !== undefined) {
+    const normalized = gatewayErrorFromStatus("openai", error.status, providerCode);
+    return new AssistantGatewayError({ ...normalized, message: normalized.message,
+      requestRejected: normalized.requestRejected && !responseStarted });
+  }
+  const unauthorized = providerCode === "invalid_api_key" || providerType === "authentication_error";
+  const limited = providerCode === "rate_limit_exceeded" || providerType === "rate_limit_error";
+  return new AssistantGatewayError({ code: unauthorized ? "unauthorized" : limited ? "rate_limited" : "provider_unavailable",
+    message: "[gateway:openai] provider stream error", provider: "openai", providerCode,
+    retryable: !unauthorized,
+    requestRejected: !responseStarted && (providerCode === "invalid_api_key" || providerCode === "rate_limit_exceeded") });
+}
+
 async function* stream(req: ResolvedGatewayRequest): AsyncGenerator<GatewayStreamEvent> {
   const client = new OpenAI({ apiKey: req.apiKey, baseURL: req.baseUrl, maxRetries: 0, timeout: 60_000 });
   let terminal = false;
+  let responseStarted = false;
   const started = new Set<string>();
   try {
     const events = await client.responses.create(openAiRequestBody(req), { signal: req.signal });
     for await (const ev of events) {
+      if (ev.type.startsWith("response.")) responseStarted = true;
       if (ev.type === "response.created") yield { type: "response_metadata", responseId: ev.response.id };
       else if (ev.type === "response.output_text.delta") yield { type: "text_delta", delta: ev.delta };
       else if (ev.type === "response.output_item.added" && ev.item.type === "function_call") {
@@ -80,15 +117,20 @@ async function* stream(req: ResolvedGatewayRequest): AsyncGenerator<GatewayStrea
         yield { type: "continuation", provider: "openai", items: r.output };
         terminal = true;
         yield { type: "finish", reason: toolCalls ? "tool_calls" : "stop" };
-      } else if (ev.type === "error") throw invalid();
+      } else if (ev.type === "error") throw providerError({ code: ev.code }, responseStarted);
     }
     if (!terminal) throw invalid();
   } catch (e) {
-    if (e instanceof AssistantGatewayError) throw e;
+    // SDK streaming may swallow AbortError and end without a terminal event.
+    // Preserve cancellation instead of classifying that EOF as invalid_response.
     if (req.signal.aborted || e instanceof OpenAI.APIUserAbortError) {
       throw new AssistantGatewayError({ code: "aborted", message: "[gateway:openai] aborted", provider: "openai", retryable: false });
     }
-    if (e instanceof OpenAI.APIError && e.status) throw gatewayErrorFromStatus("openai", e.status);
+    if (e instanceof AssistantGatewayError) throw e;
+    if (e instanceof OpenAI.APIConnectionTimeoutError) {
+      throw new AssistantGatewayError({ code: "timeout", message: "[gateway:openai] request timed out", provider: "openai", retryable: true });
+    }
+    if (e instanceof OpenAI.APIError) throw providerError(e, responseStarted);
     throw new AssistantGatewayError({ code: "provider_unavailable", message: "[gateway:openai] transport failed", provider: "openai", retryable: true });
   }
 }

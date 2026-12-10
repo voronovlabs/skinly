@@ -54,12 +54,16 @@ export async function settleModelCall(id: string, model: string, usage: Assistan
   if (usage) {
     try { cost = usageCost(model, usage); } catch { /* malformed usage stays reserved */ }
   }
-  const rejected = !usage && error?.status !== undefined && [400,401,403,404,422,429].includes(error.status);
+  const rejected = !usage && error?.requestRejected === true;
   await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('assistant-monthly-budget', 0))`;
+    // Settlement is final. Historical unknown holds require a separate, explicitly
+    // verified billing reconciliation; a new classifier must never erase them.
+    const existing = await tx.assistantModelCall.findUniqueOrThrow({ where: { id }, select: { finishedAt: true } });
+    if (existing.finishedAt !== null) return;
     await tx.assistantModelCall.update({ where: { id }, data: {
       status: rejected ? "rejected" : cost === null ? "unknown" : error ? "failed_with_usage" : "completed",
-      providerResponseId: responseId, errorCode: error?.code,
+      providerResponseId: responseId, errorCode: error?.providerCode ?? error?.code,
       ...(cost !== null ? { inputTokens: usage!.inputTokens, outputTokens: usage!.outputTokens, cachedInputTokens: usage!.cachedInputTokens ?? 0, cacheWriteInputTokens: usage!.cacheWriteInputTokens ?? 0, cacheWrite12hInputTokens: usage!.cacheWrite12hInputTokens ?? 0, reasoningTokens: usage!.reasoningTokens ?? 0, estimatedCostNanoUsd: cost, chargedNanoUsd: cost } : rejected ? { estimatedCostNanoUsd: 0n, chargedNanoUsd: 0n } : {}),
       finishedAt: new Date(),
     } });

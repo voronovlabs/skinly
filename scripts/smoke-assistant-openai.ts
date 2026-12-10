@@ -24,7 +24,7 @@ process.env.ASSISTANT_MAIN_MODEL = "gpt-5.4-mini-2026-03-17";
 process.env.ASSISTANT_SMALL_MODEL = "gpt-6-luna";
 delete process.env.ASSISTANT_FALLBACK_PROVIDER;
 delete process.env.ASSISTANT_FALLBACK_MODEL;
-process.env.ASSISTANT_MONTHLY_BUDGET_USD = "10";
+process.env.ASSISTANT_MONTHLY_BUDGET_USD = "9.90";
 process.env.USE_DM_COMPATIBILITY = "false";
 const originalFetch = globalThis.fetch;
 const requests: Record<string, unknown>[] = [];
@@ -62,7 +62,7 @@ async function main(){
   check("prices include cached input and reasoning already in output",()=>assert.equal(usageCost("gpt-5.4-mini-2026-03-17",{inputTokens:100,outputTokens:30,cachedInputTokens:20,reasoningTokens:4}),196500n));
   check("cache-write 30m and 12h pricing",()=>assert.equal(usageCost("gpt-6-luna",{inputTokens:100,outputTokens:10,cachedInputTokens:20,cacheWriteInputTokens:30,cacheWrite12hInputTokens:10}),15200n));
   check("daily env cannot raise limit above 20",()=>{process.env.ASSISTANT_DAILY_MESSAGE_LIMIT="999";assert.equal(assistantDailyMessageLimit(),20);delete process.env.ASSISTANT_DAILY_MESSAGE_LIMIT;});
-  check("monthly env cannot raise budget above $10",()=>{process.env.ASSISTANT_MONTHLY_BUDGET_USD="11";assert.throws(monthlyBudgetNanoUsd);process.env.ASSISTANT_MONTHLY_BUDGET_USD="10";});
+  check("monthly env cannot raise budget above $10",()=>{process.env.ASSISTANT_MONTHLY_BUDGET_USD="11";assert.throws(monthlyBudgetNanoUsd);process.env.ASSISTANT_MONTHLY_BUDGET_USD="9.90";});
   const f=await fixture("sdk");let id=await ticket(f);
   let result=await completeAssistantModel({...request,generationId:id});
   check("official SDK text + usage",()=>{assert.equal(result.content[0].type,"text");assert.equal(result.usage.inputTokens,100);});
@@ -161,12 +161,12 @@ async function main(){
   const resolved:ResolvedGatewayRequest={provider:"openai",model:process.env.ASSISTANT_MAIN_MODEL!,apiKey:"mock",baseUrl:"https://api.openai.com/v1",messages:request.messages,maxOutputTokens:1024,signal:new AbortController().signal};
   const reserved=reserveCost(resolved);
   const current=(await prisma.assistantModelCall.aggregate({_sum:{chargedNanoUsd:true}}))._sum.chargedNanoUsd ?? 0n;
-  const seed=await prisma.assistantModelCall.create({data:{generationId:budgetId,provider:"fixture",model:"fixture",role:"main",attempt:0,reservedNanoUsd:0n,chargedNanoUsd:10_000_000_000n-current-reserved,pricingVersion:"test",status:"fixture"}});
+  const seed=await prisma.assistantModelCall.create({data:{generationId:budgetId,provider:"fixture",model:"fixture",role:"main",attempt:0,reservedNanoUsd:0n,chargedNanoUsd:monthlyBudgetNanoUsd()-current-reserved,pricingVersion:"test",status:"fixture"}});
   const reservations=await Promise.allSettled([reserveModelCall(budgetId,resolved,"main",1),reserveModelCall(budgetId,resolved,"main",2)]);
   check("monthly budget reservation is atomic under concurrency",()=>assert.equal(reservations.filter(r=>r.status==="fulfilled").length,1));
   const paidBefore=requests.length;
   await assert.rejects(()=>completeAssistantModel({...request,generationId:budgetId}),e=>(e as {code:string}).code==="budget_exceeded");
-  check("exhausted $10 budget stops before HTTP",()=>assert.equal(requests.length,paidBefore));
+  check("exhausted $9.90 budget stops before HTTP",()=>assert.equal(requests.length,paidBefore));
   await prisma.assistantModelCall.deleteMany({where:{generationId:budgetId}});
   void seed;await finishGeneration(budgetId);
 

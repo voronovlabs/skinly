@@ -18,6 +18,7 @@ if(!mock&&!execute){console.log(JSON.stringify({mode:"plan",paidRequests:0,model
 if(execute&&(mock||process.env.SKINLY_ALLOW_PAID_SMOKE!=="explicit"))throw Error("Explicit paid-smoke opt-in required; no key read and no HTTP sent");
 if(!dir||!path.isAbsolute(dir))throw Error("Absolute SKINLY_SMOKE_STATE_DIR required");
 fs.mkdirSync(dir,{recursive:true,mode:0o700});
+if(fs.existsSync(path.join(dir,"SMOKE-CLOSED")))throw Error("Completed smoke session; explicit review required before any further requests");
 const lock=path.join(dir,"smoke.lock"),file=path.join(dir,"ledger.json");
 if(fs.existsSync(file)&&fs.lstatSync(file).isSymbolicLink())throw Error("Refusing symlink ledger");
 const lockFd=fs.openSync(lock,"wx",0o600);fs.writeSync(lockFd,String(process.pid));fs.fsyncSync(lockFd);
@@ -49,7 +50,7 @@ async function call(request:ResolvedGatewayRequest){
   }
   row.status="completed";
   return {text,calls,items};
- }catch(e){row.status="unknown";row.errorCode=e instanceof AssistantGatewayError?e.code:"local_error";if(!usage&&e instanceof AssistantGatewayError&&[400,401,403,404,422,429].includes(e.status??0)){row.status="rejected";row.chargedNanoUsd="0";}throw Error(`Synthetic smoke failed: ${row.errorCode}`);
+ }catch(e){row.status="unknown";row.errorCode=e instanceof AssistantGatewayError?(e.providerCode??e.code):"local_error";if(!usage&&e instanceof AssistantGatewayError&&e.requestRejected){row.status="rejected";row.chargedNanoUsd="0";}throw Error(`Synthetic smoke failed: ${row.errorCode}`);
  }finally{
   if(usage){row.usage=usage;try{row.chargedNanoUsd=String(usageCost(request.model,usage));if(row.status==="unknown")row.status="failed_with_usage";}catch{row.status="unknown";}}
   save();

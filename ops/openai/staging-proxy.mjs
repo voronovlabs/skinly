@@ -1,5 +1,5 @@
 import http from 'node:http';
-for(const [port,target] of [[3000,'skinly-openai-rc1-web'],[3001,'skinly-openai-rc1-peer']]){
+for(const [port,target] of [[3000,'skinly-openai-rc2-web'],[3001,'skinly-openai-rc2-peer']]){
  http.createServer((req,res)=>{
   // One upstream connection per request avoids stale pooled sockets after SSE.
   const proxy=http.request({hostname:target,port:3000,path:req.url,method:req.method,headers:req.headers,agent:false},upstream=>{res.writeHead(upstream.statusCode,upstream.headers);upstream.pipe(res);});

@@ -183,6 +183,8 @@ export class AssistantGatewayError extends Error {
   readonly status?: number;
   /** Короткий код ошибки вендора ("overloaded_error"), не свободный текст. */
   readonly providerCode?: string;
+  /** Explicit pre-generation rejection evidence; never inferred from retryability. */
+  readonly requestRejected: boolean;
   /** Подсказка Retry-After (мс), если вендор её прислал. */
   readonly retryAfterMs?: number;
 
@@ -193,6 +195,7 @@ export class AssistantGatewayError extends Error {
     provider?: string;
     status?: number;
     providerCode?: string;
+    requestRejected?: boolean;
     retryAfterMs?: number;
   }) {
     super(args.message);
@@ -202,6 +205,7 @@ export class AssistantGatewayError extends Error {
     this.provider = args.provider;
     this.status = args.status;
     this.providerCode = args.providerCode;
+    this.requestRejected = args.requestRejected ?? false;
     this.retryAfterMs = args.retryAfterMs;
   }
 }
@@ -222,7 +226,8 @@ export function gatewayErrorFromStatus(
   providerCode?: string,
   retryAfterMs?: number,
 ): AssistantGatewayError {
-  const base = { provider, status, providerCode, retryAfterMs };
+  const base = { provider, status, providerCode, retryAfterMs,
+    requestRejected: [400, 401, 403, 404, 422, 429].includes(status) };
   if (status === 401 || status === 403) {
     return new AssistantGatewayError({
       ...base,

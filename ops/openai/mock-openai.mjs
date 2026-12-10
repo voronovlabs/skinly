@@ -11,6 +11,9 @@ globalThis.fetch=async(input,init)=>{
  await new Promise(r=>setTimeout(r,120));
  const text=b.model==="gpt-6-luna"?JSON.stringify({intent:"education",risk:"R0",confidence:0.9}):"Мягкое очищение и увлажнение помогают поддерживать уход за кожей.";
  const event=(type,data)=>`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`;
+ if(b.model==="gpt-5.4-mini-2026-03-17"&&JSON.stringify(b.input).includes("RC2_SCHEMA_ERROR")){
+  return new Response(event("error",{error:{type:"invalid_request_error",code:"invalid_function_parameters",message:"Synthetic schema rejection"}}),{status:200,headers:{"content-type":"text/event-stream"}});
+ }
  const id="resp_staging_"+crypto.randomUUID();
  return new Response(event("response.created",{response:{id}})+event("response.output_text.delta",{delta:text})+event("response.completed",{response:{id,output:[{type:"message",id:"msg_staging",role:"assistant",status:"completed",content:[{type:"output_text",text,annotations:[]}]}],usage:fixedUsage}}),{headers:{"content-type":"text/event-stream"}});
 };

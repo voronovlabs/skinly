@@ -78,6 +78,7 @@
     "smoke:assistant-pick": "tsx scripts/smoke-assistant-pick.ts",
     "smoke:assistant-daily-quota": "tsx scripts/smoke-assistant-daily-quota.ts",
     "smoke:assistant-openai": "tsx scripts/smoke-assistant-openai.ts",
+    "smoke:assistant-openai-errors": "tsx scripts/smoke-assistant-openai-errors.ts",
     "smoke:assistant-mutations": "tsx scripts/smoke-assistant-mutations.ts",
     "eval:assistant": "tsx scripts/eval-assistant.ts",
     "eval:assistant:compat": "tsx scripts/eval-assistant.ts --compat-regression",
