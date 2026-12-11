@@ -31,8 +31,9 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # env files
-.env
-.env*.local
+.env*
+!.env.example
+!.env.*.example
 
 # vercel
 .vercel
@@ -84,3 +85,34 @@ prisma/dev.db-journal
 /.verify-build/
 .env.openai
 .openai-key-*
+
+# Local credentials, database backups and temporary worktrees (never source).
+*.key
+*.p8
+*.p12
+*.mobileprovision
+*.dump
+*.dump.gz
+*.sql.gz
+*.sqlite
+*.sqlite3
+/backup*.sql
+/production-*.sql
+/credentials*.json
+/.claude/tmp/
+/.claude/worktrees/
+/.tmp/
+/tmp/
+/backups/
+
+# Transfer/build archives. SQL migrations and catalog decision files stay tracked.
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# Local run output and presentation working files are archived outside Git.
+*.log
+/reports/assistant-eval*.json
+/olegon-test.png
+/partner-deck/
