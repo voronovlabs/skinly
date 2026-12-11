@@ -2,6 +2,8 @@
 
 This is a prepared release, not permission to deploy or make paid calls. No mobile code or mobile build changes are included. RC2 descends from RC1 5f4527e and changes only error normalization/accounting, regression tests and release tooling/docs; prompts, models and migrations are preserved. Models remain `gpt-5.4-mini-2026-03-17` and `gpt-6-luna`, SDK `openai@6.49.0`. Source, package lock, immutable Node base and exported AMD64 images form the release. Deploy the verified images; do not build on the VPS. Rebuilding source is not claimed to be byte-identical: Alpine package repositories and build timestamps are additional inputs.
 
+The final real OpenAI smoke completed on 10–11 December 2026. See [current readiness](../READINESS.md) and the [sanitized live-smoke report](openai-rc2-live-smoke.md). Later Git hygiene/documentation commits do not replace frozen source `f28554e45ea34fb7e1abdd97a02b459ab737cbe3` or its verified image archives. Use that original source/tag and manifest for deployment preflight; do not rebuild or substitute images from the review branch.
+
 ## Artifacts and boundaries
 
 The durable package contains `source/`, `release-manifest.json`, image archives, checksums, evidence and a readiness report. Backups with real data/secrets are private, outside Git and outside the VPS: `/Users/msvoronov/Documents/SkinlyBackups/2026-12-10-release-rc1`. Keep this directory private (0700; files 0600). Neither the database dump nor production `.env` belongs in the release checkout.
@@ -42,9 +44,11 @@ It checks exact source/lock/image identities, nine existing migrations, private 
 
 4. The EAS metadata for build 39 is verified, but its IPA artifact returns 404. Contract tests cover the available mobile source and actual backend SSE; an installed App Store 1.4/build 39 device still needs a final manual acceptance check.
 
-## Paid smoke — CLOSED; no new paid requests authorized for RC2
+## Paid smoke — completed and CLOSED; no additional calls authorized
 
-The RC1 live smoke used $0.0018006 by received usage plus $0.0146700 of unknown holds: $0.0164706 conservatively charged against the shared $0.10 cap. Retain its ledger and SMOKE-CLOSED marker unchanged. RC2 has no new paid requests. Do not create a fresh state directory to bypass this cumulative cap. A future authorized run must reuse the ledger; reopening the closed marker requires an explicit review, without removing ledger entries.
+The separately authorized RC2 session completed on 10–11 December 2026: four real Responses requests, three successful generations and one rejected validation request. New cost from received usage was $0.0010626. Combined known usage is $0.0028632; retained earlier unknown holds are $0.0146700. Therefore $0.0175332 of the shared $0.10 cap is occupied and $0.0824668 remains. These are usage-derived amounts and conservative reservations, not invoice reconciliation.
+
+The old ledger rows and unknown holds were preserved; the RC2 session and temporary VPS staging were closed. Retain the ledger and closed-session markers. No repeat is required to close the RC1 validation-error defect: the live test already confirmed one attempt and no retry. Do not create a new state directory to bypass the cumulative cap. Any additional paid run requires separate authorization and must preserve the existing ledger.
 
 Default command `node --import tsx scripts/smoke-openai-live.ts --plan` makes zero HTTP calls. Actual execution additionally requires `--execute` and `SKINLY_ALLOW_PAID_SMOKE=explicit`. It checks classifier JSON, main-model function calling and stateless continuation, using only synthetic text. Maximum three requests per attempt, 192 output tokens per call, SDK retries zero. Each request is reserved durably before sending. Unknown costs stay reserved; a stale lock requires review, not deletion and automatic retry.
 
@@ -91,7 +95,7 @@ skinly_release_compose up -d --no-deps --no-build --pull never web
 
 Only migration `20261210010000_assistant_accounting` is pending. It adds accounting tables and backfills authenticated USER messages with their original timestamps, without inventing token costs. Confirm migration count 10 and no failed migration; check unauthenticated `/api/v1/me` returns 401, catalog GET returns 200, assistant returns 503 while disabled. Check current web image ID and PostgreSQL container identity/mount are unchanged except the intended web replacement. Do not use `compose down`, `down -v`, `db push`, `migrate reset`, or a broad `up` that may recreate PostgreSQL.
 
-After reviewing RC2 offline/staging evidence, deciding whether a separately authorized RC2 live recheck is required within the remaining shared cap, and accepting the installed mobile application check, enable AI by exporting `ASSISTANT_ENABLED=true` and recreating only web with the same `up -d --no-deps --no-build --pull never web` command. Monitor error codes, unknown/reserved costs, daily quota and monthly journal totals. Do not log complete requests, profiles, bearer tokens or environment.
+After reviewing the completed RC2 offline/staging/live evidence and accepting the installed mobile application check, enable AI by exporting `ASSISTANT_ENABLED=true` and recreating only web with the same `up -d --no-deps --no-build --pull never web` command. Monitor error codes, unknown/reserved costs, daily quota and monthly journal totals. Do not log complete requests, profiles, bearer tokens or environment.
 
 ## Rollback (prepared and locally boot-tested)
 
