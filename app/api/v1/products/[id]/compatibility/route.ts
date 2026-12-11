@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { resolveProductIdByAlias } from "@/lib/db/repositories/product-identifier";
 import {
   emptyProfile,
   summaryProfileToEngine,
@@ -147,7 +148,7 @@ export async function GET(
         select: PRODUCT_SELECT,
       }),
     );
-    const product =
+    let product =
       byId ??
       (await timer.time("productLoad.byBarcode", () =>
         prisma.product.findUnique({
@@ -155,6 +156,19 @@ export async function GET(
           select: PRODUCT_SELECT,
         }),
       ));
+
+    if (!product) {
+      // Фолбэк на alias-идентификаторы — только после двух промахов.
+      const aliasId = await timer.time("productLoad.byAlias", () =>
+        resolveProductIdByAlias(idOrBarcode),
+      );
+      if (aliasId) {
+        product = await prisma.product.findUnique({
+          where: { id: aliasId },
+          select: PRODUCT_SELECT,
+        });
+      }
+    }
 
     if (!product) {
       return apiError("not_found", "Product not found", 404);

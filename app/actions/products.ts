@@ -8,7 +8,7 @@
  * только функцию.
  */
 
-import { prisma } from "@/lib/prisma";
+import { resolveProductRefByBarcode } from "@/lib/db/repositories/product-identifier";
 
 const BARCODE_RE = /^\d{8,14}$/;
 
@@ -30,10 +30,10 @@ export async function getProductByBarcodeAction(
   }
 
   try {
-    const p = await prisma.product.findUnique({
-      where: { barcode: trimmed },
-      select: { id: true, barcode: true },
-    });
+    // Ищет по первичному штрихкоду, затем по alias-идентификаторам
+    // (ProductIdentifier). Возвращает ПЕРВИЧНЫЙ barcode товара — он и есть
+    // ключ товара для истории сканов, отзывов и DM-совместимости.
+    const p = await resolveProductRefByBarcode(trimmed);
     if (!p) return { found: false, reason: "not_found" };
     return { found: true, productId: p.id, barcode: p.barcode };
   } catch (e) {

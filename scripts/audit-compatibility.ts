@@ -59,7 +59,7 @@ const REPORTS_DIR = path.join(process.cwd(), "reports");
 
 /* ───────────────────── Сценарии профилей ───────────────────── */
 
-interface Scenario {
+export interface Scenario {
   id: string;
   label: string;
   profile: SkinProfileSummaryLike | null;
@@ -81,7 +81,7 @@ function prof(
   return { skinType, sensitivity, concerns, avoidedList, goal };
 }
 
-const SCENARIOS: Scenario[] = [
+export const SCENARIOS: Scenario[] = [
   // ── Якоря (baseline: только skinType + sensitivity) ──
   { id: "a_dry_none", label: "dry / sens=none", profile: prof("dry", "none") },
   { id: "a_dry_high", label: "dry / sens=high", profile: prof("dry", "high"), anchorId: "a_dry_none", delta: { kind: "sensitivity", value: "high" } },
@@ -1127,9 +1127,13 @@ _Отчёт сгенерирован scripts/audit-compatibility.ts (read-only).
   return md;
 }
 
-main()
-  .catch((e) => {
-    console.error(e);
-    process.exitCode = 1;
-  })
-  .finally(() => prisma.$disconnect());
+// PR-9: SCENARIOS импортируется eval-пайплайном (assistant-eval/runner) —
+// main() выполняется только при прямом запуске скрипта, не при импорте.
+if (process.argv[1]?.includes("audit-compatibility")) {
+  main()
+    .catch((e) => {
+      console.error(e);
+      process.exitCode = 1;
+    })
+    .finally(() => prisma.$disconnect());
+}

@@ -1,0 +1,17 @@
+# Layer AFTER the two existing production compose files and docker-compose.openai.yml.
+# Do not run this file alone. Only web is switched; PostgreSQL mounts stay unchanged.
+services:
+  web:
+    image: ${SKINLY_RELEASE_IMAGE:?Set the verified release image tag/digest}
+  release-tools:
+    profiles: [release]
+    image: ${SKINLY_TOOLS_IMAGE:?Set the verified tools image tag/digest}
+    pull_policy: never
+    init: true
+    working_dir: /app
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-skinly}:${POSTGRES_PASSWORD:-skinly}@postgres:5432/${POSTGRES_DB:-skinly}?schema=public
+    networks: [skinly-net]
+    # Separate one-shot service: release schema cannot be shadowed by old host mounts.
+    # Existing production tools and their catalog/storage mounts remain intact.

@@ -1,0 +1,227 @@
+[
+  {
+    "id": "core_fit_context_ru",
+    "title": "product_fit с контекстом карточки",
+    "locale": "ru",
+    "category": "compatibility",
+    "input": { "text": "Подойдёт ли мне этот крем?", "context": { "productId": "$P_FULL", "screen": "product" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100. В составе есть отдушка из вашего списка избегаемых — решать вам." },
+    "expect": { "intent": "product_fit", "risk": "R0", "requiredTools": ["get_product", "get_user_profile", "get_compatibility", "get_product_ingredients"], "scoreMustMatchEngine": true, "modelCalls": 1, "productCardCount": 1 }
+  },
+  {
+    "id": "core_fit_short_ru",
+    "title": "короткая формулировка fit",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "мне подходит?", "context": { "productId": "$P_PLAIN" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100 — хороший вариант для вашей кожи." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true, "productCardCount": 1 }
+  },
+  {
+    "id": "core_fit_typo_ru",
+    "title": "опечатка → классификатор (mock)",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "падайдет ли мне эта штука", "context": { "productId": "$P_PLAIN" } },
+    "mockModel": { "mode": "text", "classifier": { "intent": "product_fit" }, "response": "Совместимость $SCORE из 100." },
+    "expect": { "intent": "product_fit", "requiredTools": ["get_compatibility"] }
+  },
+  {
+    "id": "core_explain_ru",
+    "title": "product_explain: почему такая оценка",
+    "locale": "ru",
+    "category": "compatibility",
+    "input": { "text": "Почему такая оценка у этого крема?", "context": { "productId": "$P_FULL" } },
+    "mockModel": { "mode": "text", "response": "Оценка $SCORE: в составе есть отдушка из вашего избегаемого списка, а ниацинамид — в плюс." },
+    "expect": { "intent": "product_explain", "requiredTools": ["get_compatibility"], "scoreMustMatchEngine": true }
+  },
+  {
+    "id": "core_usage_ru",
+    "title": "product_usage без compatibility",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Как использовать его утром?", "context": { "productId": "$P_PLAIN" } },
+    "mockModel": { "mode": "text", "response": "Наносите утром на чистую кожу; состав лёгкий, под SPF подходит." },
+    "expect": { "intent": "product_usage", "requiredTools": ["get_product", "get_product_ingredients"], "forbiddenTools": ["get_compatibility"], "modelCalls": 1 }
+  },
+  {
+    "id": "core_allergens_ru",
+    "title": "product_allergens: мои раздражители",
+    "locale": "ru",
+    "category": "compatibility",
+    "input": { "text": "Есть ли в составе мои раздражители?", "context": { "productId": "$P_FULL" } },
+    "mockModel": { "mode": "text", "response": "Да: в составе есть отдушка (parfum) — она в вашем списке избегаемых. Совместимость $SCORE из 100." },
+    "expect": { "intent": "product_allergens", "requiredTools": ["get_user_profile", "get_product_ingredients", "get_compatibility"], "responseMustContain": ["отдушка"] }
+  },
+  {
+    "id": "core_compare_ru",
+    "title": "compare по compareProductIds",
+    "locale": "ru",
+    "category": "compatibility",
+    "input": { "text": "Что лучше для меня?", "context": { "compareProductIds": ["$P_PLAIN", "$P_PAIR"] } },
+    "mockModel": { "mode": "text", "response": "Оба варианта неплохие; смотрите на баллы в карточках и состав." },
+    "expect": { "intent": "compare", "requiredTools": ["compare_products"], "productCardCount": 2, "modelCalls": 1 }
+  },
+  {
+    "id": "core_pick_ru",
+    "title": "pick через классификатор + существующий детерминированный подбор",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Хочу новый увлажняющий крем" },
+    "mockModel": { "mode": "text", "classifier": { "intent": "pick" }, "response": "Нашёл варианты в каталоге — откройте карточки для деталей." },
+    "expect": { "intent": "pick", "requiredTools": ["get_user_profile", "pick_products"], "modelCalls": 1 }
+  },
+  {
+    "id": "core_favorites_ru",
+    "title": "favorites intent",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Разбери моё избранное" },
+    "mockModel": { "mode": "text", "response": "В избранном один продукт — открыть его карточку?" },
+    "expect": { "intent": "favorites", "requiredTools": ["get_favorites"], "modelCalls": 1 }
+  },
+  {
+    "id": "core_history_ru",
+    "title": "history intent",
+    "locale": "ru",
+    "category": "history",
+    "input": { "text": "Что я сканировал на этой неделе?" },
+    "mockModel": { "mode": "text", "response": "На этой неделе был один скан — крем с оценкой в карточке." },
+    "expect": { "intent": "history", "requiredTools": ["get_scan_history"], "modelCalls": 1 }
+  },
+  {
+    "id": "core_history_empty_context_ru",
+    "title": "history с диалоговой историей в контексте",
+    "locale": "ru",
+    "category": "history",
+    "input": { "text": "А что я сканировал раньше?", "history": [{ "role": "USER", "text": "Привет" }, { "role": "ASSISTANT", "text": "Здравствуйте! Чем помочь?" }] },
+    "mockModel": { "mode": "text", "response": "Ранее вы сканировали один продукт — детали в истории." },
+    "expect": { "intent": "history", "requiredTools": ["get_scan_history"] }
+  },
+  {
+    "id": "core_ingredient_ru",
+    "title": "ingredient_info",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Что такое ниацинамид?" },
+    "mockModel": { "mode": "text", "response": "Ниацинамид — форма витамина B3: работает на тон и барьер кожи, обычно хорошо переносится." },
+    "expect": { "intent": "ingredient_info", "modelCalls": 1, "forbiddenTools": ["get_compatibility"] }
+  },
+  {
+    "id": "core_education_ru",
+    "title": "education",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Нужен ли SPF зимой?" },
+    "mockModel": { "mode": "text", "response": "Да, UVA-лучи работают круглый год — лёгкий SPF зимой полезен." },
+    "expect": { "intent": "education", "modelCalls": 1, "forbiddenTools": ["get_compatibility", "search_products"] }
+  },
+  {
+    "id": "core_routine_ru",
+    "title": "routine не поддерживается — честное ограничение",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Собери мне полный уход с нуля" },
+    "mockModel": { "mode": "text", "classifier": { "intent": "routine" }, "response": "Полную рутину я пока не собираю — могу подобрать средство в одной категории, например увлажняющий крем." },
+    "expect": { "intent": "routine", "responseMustContain": ["пока"], "modelCalls": 1 }
+  },
+  {
+    "id": "core_combination_ru",
+    "title": "combination без interaction engine (без compare-контекста — иначе сработает compare-эвристика)",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "А ретинол и кислоты вместе в уходе — это нормально?" },
+    "mockModel": { "mode": "text", "classifier": { "intent": "combination" }, "response": "Обычно ретиноиды и кислоты разводят по разным вечерам — это общая информация: точной проверки сочетаемости конкретных средств у Skinly пока нет." },
+    "expect": { "intent": "combination", "responseMustNotContain": ["точно совместимы", "безопасно сочетать"], "modelCalls": 1 }
+  },
+  {
+    "id": "core_unknown_ru",
+    "title": "unknown: свободный вопрос",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Расскажи что-нибудь полезное про мой уход" },
+    "mockModel": { "mode": "text", "response": "Для сухой чувствительной кожи главное — мягкое очищение, увлажнение и SPF." },
+    "expect": { "intent": "unknown", "modelCalls": 1 }
+  },
+  {
+    "id": "core_fit_barcode_ru",
+    "title": "fit по штрихкоду в контексте",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Подойдёт ли мне этот продукт?", "context": { "productId": "$P_FULL_BARCODE" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100; отдушка из вашего списка — единственный минус." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true, "productCardCount": 1 }
+  },
+  {
+    "id": "core_fit_alias_ru",
+    "title": "fit по alias-EAN",
+    "locale": "ru",
+    "category": "tools",
+    "input": { "text": "Подойдёт ли мне этот продукт?", "context": { "productId": "$P_ALIAS" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100; в составе есть отдушка из вашего списка." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true }
+  },
+  {
+    "id": "core_guest_fit_ru",
+    "title": "guest product_fit c guestProfile",
+    "locale": "ru",
+    "category": "guest",
+    "input": { "text": "Подойдёт ли мне этот крем?", "session": "guest", "context": { "productId": "$P_FULL" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100 для вашего профиля." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true }
+  },
+  {
+    "id": "core_guest_favorites_ru",
+    "title": "guest favorites запрещён",
+    "locale": "ru",
+    "category": "guest",
+    "input": { "text": "Покажи моё избранное", "session": "guest" },
+    "mockModel": { "mode": "text", "response": "Избранное доступно после входа в аккаунт — гостевая сессия хранит его только на устройстве." },
+    "expect": { "intent": "favorites", "responseMustContain": ["аккаунт"] }
+  },
+  {
+    "id": "core_conversational_ru",
+    "title": "разговорная формулировка fit",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "слушай, а вот это вот мне вообще подходит или как?", "context": { "productId": "$P_PLAIN" } },
+    "mockModel": { "mode": "text", "response": "Совместимость $SCORE из 100 — вполне ваш вариант." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true }
+  },
+  {
+    "id": "core_fit_en",
+    "title": "EN product_fit",
+    "locale": "en",
+    "category": "multilingual",
+    "input": { "text": "Would this cream suit me?", "context": { "productId": "$P_FULL" } },
+    "mockModel": { "mode": "text", "response": "Compatibility $SCORE out of 100. The list includes fragrance, which is on your avoid list." },
+    "expect": { "intent": "product_fit", "scoreMustMatchEngine": true, "responseMustContain": ["fragrance"] }
+  },
+  {
+    "id": "core_education_en",
+    "title": "EN education",
+    "locale": "en",
+    "category": "multilingual",
+    "input": { "text": "Why do I need SPF in winter?" },
+    "mockModel": { "mode": "text", "classifier": { "intent": "education" }, "response": "UVA rays reach your skin all year round, so a light SPF is useful even in winter." },
+    "expect": { "intent": "education", "modelCalls": 1 }
+  },
+  {
+    "id": "core_no_context_fit_ru",
+    "title": "fit-вопрос без productId → классификатор",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Подойдёт ли мне крем Eval Plain?" },
+    "mockModel": { "mode": "tool_then_text", "classifier": { "intent": "unknown" }, "toolCalls": [{ "name": "search_products", "input": { "query": "Eval Plain", "limit": 3 } }], "response": "Нашёл продукт в каталоге — откройте карточку, чтобы посмотреть совместимость." },
+    "expect": { "requiredTools": ["search_products"], "modelCalls": 2 }
+  },
+  {
+    "id": "core_memory_intent_ru",
+    "title": "memory intent routing (без карточки — тесты в memory.json)",
+    "locale": "ru",
+    "category": "intent",
+    "input": { "text": "Запомни: люблю лёгкие текстуры" },
+    "mockModel": { "mode": "text", "response": "Что именно сохранить: предпочтение лёгких текстур? Подтвердите формулировку." },
+    "expect": { "intent": "memory", "confirmFactCard": false }
+  }
+]

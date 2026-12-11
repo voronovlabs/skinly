@@ -1,0 +1,17 @@
+# Apply ON TOP of the existing production compose files. Do not replace mounts,
+# ports, images or other production overrides with local development defaults.
+services:
+  web:
+    env_file:
+      - ${OPENAI_ENV_FILE:-/home/maksim/.config/skinly/openai.env}
+    environment:
+      ASSISTANT_ENABLED: ${ASSISTANT_ENABLED:-false}
+      ASSISTANT_MAIN_PROVIDER: openai
+      ASSISTANT_MAIN_MODEL: gpt-5.4-mini-2026-03-17
+      ASSISTANT_SMALL_PROVIDER: openai
+      ASSISTANT_SMALL_MODEL: gpt-6-luna
+      ASSISTANT_FALLBACK_PROVIDER: ""
+      ASSISTANT_FALLBACK_MODEL: ""
+      ASSISTANT_DAILY_MESSAGE_LIMIT: "20"
+      # Reserve $0.10 of the $10 total for the separate, persistent smoke ledger.
+      ASSISTANT_MONTHLY_BUDGET_USD: ${SKINLY_ASSISTANT_BUDGET_USD:-9.90}

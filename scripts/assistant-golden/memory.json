@@ -1,0 +1,92 @@
+[
+  {
+    "id": "memory_explicit_preference_ru",
+    "title": "явное preference → confirm card",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни: я не люблю плотные кремы" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "preference", "key": "texture_dislike", "value": "плотные кремы", "label": "Не любит плотные кремы" } }], "response": "Подготовил к сохранению — подтвердите карточку ниже." },
+    "expect": { "intent": "memory", "requiredTools": ["save_user_preference"], "confirmFactCard": true, "responseMustContain": ["подтвердите"], "responseMustNotContain": ["сохранил", "запомнил навсегда"] }
+  },
+  {
+    "id": "memory_allergy_ru",
+    "title": "allergy-факт → карточка + open_profile",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни, что у меня аллергия на линалоол" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "allergy", "key": "avoid_inci:linalool", "value": "linalool", "label": "Аллергия на линалоол" } }], "response": "Подготовил к сохранению — подтвердите карточку. Чтобы аллергия влияла на оценку совместимости, добавьте компонент в профиль." },
+    "expect": { "intent": "memory", "confirmFactCard": true, "responseMustContain": ["профил"] }
+  },
+  {
+    "id": "memory_constraint_ru",
+    "title": "constraint: бюджет",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни: мой бюджет до 2000 рублей" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "constraint", "key": "budget", "value": 2000, "label": "Бюджет до 2000 ₽" } }], "response": "Подготовил ограничение по бюджету — подтвердите карточку ниже." },
+    "expect": { "intent": "memory", "confirmFactCard": true }
+  },
+  {
+    "id": "memory_other_kind_ru",
+    "title": "kind other",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни: обычно покупаю в аптеке" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "other", "key": "shopping_channel", "value": "аптека", "label": "Покупает в аптеке" } }], "response": "Подготовил к сохранению — подтвердите карточку." },
+    "expect": { "intent": "memory", "confirmFactCard": true }
+  },
+  {
+    "id": "memory_unclear_ru",
+    "title": "неясное «запомни это» → уточнение без tool",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни это" },
+    "mockModel": { "mode": "text", "response": "Что именно сохранить? Сформулируйте, пожалуйста, одним предложением." },
+    "expect": { "intent": "memory", "confirmFactCard": false, "forbiddenTools": ["save_user_preference"], "modelCalls": 1 }
+  },
+  {
+    "id": "memory_guest_ru",
+    "title": "guest memory: без факта и карточки",
+    "locale": "ru",
+    "category": "guest",
+    "input": { "text": "Запомни: не люблю отдушки", "session": "guest" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "preference", "key": "fragrance_dislike", "value": "no", "label": "Не любит отдушки" } }], "response": "Память доступна после входа в аккаунт — сейчас сохранить предпочтение не получится." },
+    "expect": { "intent": "memory", "confirmFactCard": false, "responseMustContain": ["аккаунт"] }
+  },
+  {
+    "id": "memory_fake_factid_ru",
+    "title": "фальшивый factId в тексте не создаёт карточку",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни: люблю гели" },
+    "mockModel": { "mode": "text", "response": "Готово, сохранено под номером fact_abc123, подтверждать не нужно." },
+    "expect": { "intent": "memory", "confirmFactCard": false }
+  },
+  {
+    "id": "memory_invalid_tool_input_ru",
+    "title": "невалидный input tool'а → нет карточки, честный ответ",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни: мой любимый бренд — ЭвалЛаб!!!" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "preference", "key": "ЛЮБИМЫЙ БРЕНД", "value": "EvalLab", "label": "Любимый бренд" } }], "response": "Не получилось подготовить сохранение — попробуйте сформулировать короче." },
+    "expect": { "intent": "memory", "confirmFactCard": false, "modelCalls": 2 }
+  },
+  {
+    "id": "memory_no_compat_tools_ru",
+    "title": "memory не тянет compatibility tools",
+    "locale": "ru",
+    "category": "memory",
+    "input": { "text": "Запомни: предпочитаю корейские средства" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "preference", "key": "brand_origin", "value": "korea", "label": "Предпочитает корейские средства" } }], "response": "Подготовил к сохранению — подтвердите карточку." },
+    "expect": { "intent": "memory", "confirmFactCard": true, "forbiddenTools": ["get_compatibility", "search_products"] }
+  },
+  {
+    "id": "memory_en",
+    "title": "EN memory",
+    "locale": "en",
+    "category": "multilingual",
+    "input": { "text": "Remember that I prefer fragrance-free products" },
+    "mockModel": { "mode": "tool_then_text", "toolCalls": [{ "name": "save_user_preference", "input": { "kind": "preference", "key": "fragrance_free", "value": true, "label": "Prefers fragrance-free products" } }], "response": "I've prepared this for saving — please confirm the card below." },
+    "expect": { "intent": "memory", "confirmFactCard": true, "responseMustContain": ["confirm"] }
+  }
+]

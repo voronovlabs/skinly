@@ -3,16 +3,25 @@
  *
  * ⚠️  Как и barcode-list.ru, это enrichment-КАНДИДАТЫ, а не источник истины.
  *
- * Транспорт (подтверждён исследованием data/debug/olegon/research/*):
- *   - поиск:    POST https://barcodes.olegon.ru/searchn.php,
- *               form-urlencoded, поле `sn` (регистр запроса не важен);
- *   - карточка: POST https://barcodes.olegon.ru/, поле `i` (внутренний id);
- *   - без cookies сайт отдаёт антибот-страницу («Проверка на ботов»,
- *     редирект likebot); с cookies из Playwright-сессии обычный fetch
- *     работает → cookies берём из data/olegon/session.json
- *     (создаётся scripts/olegon/bootstrap-session.ts, вручную);
- *   - searchn.php возвращает HTTP 404 ДАЖЕ при валидной выдаче →
- *     статусу не верим, валидность определяем по маркерам HTML.
+ * Транспорт: ТОЛЬКО Playwright (Chrome, persistent-профиль
+ * data/olegon/chrome-profile — тот же, что у bootstrap-session).
+ * Прямые HTTP-запросы (fetch/undici/curl) к сайту не проходят на уровне
+ * соединения (fetch failed/timeout и на Mac, и на сервере), при этом
+ * браузер и Playwright работают идеально — поэтому HTTP-клиент здесь
+ * полностью заменён браузером:
+ *   - ОДИН launchPersistentContext + ОДНА Page на весь прогон (lazy),
+ *     без перезапуска браузера и новых вкладок на каждый товар;
+ *   - поиск: goto search.php → fill input[name="sn"] (форма searchn.php,
+ *     поиск штрихкода ПО НАИМЕНОВАНИЮ) → Enter → page.content();
+ *   - карточка: page.evaluate(fetch("/", POST i=<id>)) внутри браузерного
+ *     контекста (same-origin, те же cookies) — без навигации, Page остаётся
+ *     на странице выдачи;
+ *   - после прогона вызвать closeOlegonBrowser() (stage делает это в finally);
+ *   - повторной авторизации нет: антибот пройден один раз bootstrap'ом,
+ *     cookies живут в persistent-профиле. Антибот в ответе →
+ *     OlegonAntibotError (обновить сессию: scripts/olegon/bootstrap-session.ts).
+ * HTML из page.content() передаётся в существующие парсеры БЕЗ изменений
+ * (маркеры и структура те же, что в фикстурах исследования).
  *
  * Маркеры (из реальных фикстур, не угаданы):
  *   выдача:  <h1>Результаты поиска по фразе: …</h1> +
@@ -49,6 +58,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as cheerio from "cheerio";
+import { chromium, type BrowserContext, type Page } from "playwright";
 import {
   isValidEan,
   parseVolume,
@@ -62,15 +72,18 @@ import {
 const ROOT = path.resolve(__dirname, "..", "..");
 
 export const OLEGON_BASE = "https://barcodes.olegon.ru";
-export const OLEGON_SEARCH_URL = `${OLEGON_BASE}/searchn.php`;
-export const OLEGON_SESSION_FILE = path.join(ROOT, "data", "olegon", "session.json");
+/** Страница с формами поиска (форма searchn.php — поиск по наименованию). */
+export const OLEGON_SEARCH_PAGE_URL = `${OLEGON_BASE}/search.php`;
+/** Persistent-профиль Chrome (общий с scripts/olegon/bootstrap-session.ts). */
+export const OLEGON_PROFILE_DIR = path.join(ROOT, "data", "olegon", "chrome-profile");
 const DEBUG_HTML_DIR = path.join(ROOT, "data", "debug", "olegon", "http");
 
-/** Темп: 1 запрос (поиск ИЛИ карточка) в 2–3 секунды, общий лимитер. */
+/** Темп: 1 действие (поиск ИЛИ карточка) в 2–3 секунды, общий лимитер. */
 const MIN_INTERVAL_MS = 2000;
 const JITTER_MS = 1000;
-const FETCH_TIMEOUT_MS = 20_000;
-const MAX_RETRIES = 2; // 2 повтора (итого до 3 попыток), только сеть/429/5xx
+const NAV_TIMEOUT_MS = 30_000;
+const SELECTOR_TIMEOUT_MS = 15_000;
+const MAX_RETRIES = 2; // 2 повтора (итого до 3 попыток), только сеть/timeout
 const BASE_BACKOFF_MS = 1500;
 
 /**
@@ -106,48 +119,52 @@ export class OlegonInvalidPageError extends Error {
   }
 }
 
-/* ───────── session (cookies из Playwright-bootstrap) ───────── */
+/* ───────── browser transport: один Chrome на весь прогон ───────── */
 
-interface OlegonSessionFile {
-  savedAt?: string;
-  userAgent: string;
-  cookies: Array<{ name: string; value: string; domain?: string }>;
-}
+let browserSession: { context: BrowserContext; page: Page } | null = null;
 
-let cachedHeaders: Record<string, string> | null = null;
-
-/** Сбросить кэш заголовков (для тестов / после обновления session.json). */
-export function resetOlegonSessionCache(): void {
-  cachedHeaders = null;
-}
-
-async function sessionHeaders(): Promise<Record<string, string>> {
-  if (cachedHeaders) return cachedHeaders;
-  let raw: string;
+/** Lazy-запуск ОДНОГО persistent Chrome; та же Page на все товары. */
+async function getPage(log: (msg: string) => void): Promise<Page> {
+  if (browserSession) return browserSession.page;
   try {
-    raw = await fs.readFile(OLEGON_SESSION_FILE, "utf-8");
+    await fs.access(OLEGON_PROFILE_DIR);
   } catch {
     throw new Error(
-      `olegon: нет файла сессии ${path.relative(ROOT, OLEGON_SESSION_FILE)}. ` +
-        "Создай его: npx tsx scripts/olegon/bootstrap-session.ts",
+      `olegon: нет Chrome-профиля ${path.relative(ROOT, OLEGON_PROFILE_DIR)} ` +
+        "(антибот не пройден). Создай сессию: npx tsx scripts/olegon/bootstrap-session.ts",
     );
   }
-  const s = JSON.parse(raw) as OlegonSessionFile;
-  if (!s.userAgent || !Array.isArray(s.cookies) || s.cookies.length === 0) {
-    throw new Error("olegon: session.json неполный (нужны userAgent и cookies)");
-  }
-  cachedHeaders = {
-    "User-Agent": s.userAgent,
-    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-    Cookie: s.cookies.map((c) => `${c.name}=${c.value}`).join("; "),
-    Origin: OLEGON_BASE,
-    Referer: `${OLEGON_BASE}/search.php`,
-  };
-  return cachedHeaders;
+  const headful = process.env.OLEGON_HEADFUL === "1";
+  log(
+    `[olegon] запускаю Chrome (${headful ? "headful" : "headless"}, profile: ${path.relative(ROOT, OLEGON_PROFILE_DIR)})`,
+  );
+  const context = await chromium.launchPersistentContext(OLEGON_PROFILE_DIR, {
+    channel: "chrome",
+    headless: !headful,
+    viewport: { width: 1440, height: 900 },
+    locale: "ru-RU",
+    timezoneId: "Europe/Moscow",
+  });
+  const page = context.pages()[0] ?? (await context.newPage());
+  page.setDefaultNavigationTimeout(NAV_TIMEOUT_MS);
+  page.setDefaultTimeout(SELECTOR_TIMEOUT_MS);
+  browserSession = { context, page };
+  return page;
 }
 
-/* ───────── HTTP core: rate limit + retry + antibot ───────── */
+/**
+ * Закрыть браузер после прогона (иначе процесс stage не завершится).
+ * Вызывается в finally у stage-barcodes / integration-check; повторный
+ * вызов и вызов без запуска — no-op.
+ */
+export async function closeOlegonBrowser(): Promise<void> {
+  if (!browserSession) return;
+  const { context } = browserSession;
+  browserSession = null;
+  await context.close().catch(() => undefined);
+}
+
+/* ───────── transport core: rate limit + retry + antibot ───────── */
 
 let lastRequestAt = 0;
 
@@ -178,75 +195,141 @@ async function saveDebugHtml(kind: string, key: string, html: string): Promise<v
 }
 
 /**
- * POST form-urlencoded с cookies сессии. Rate-limit + timeout + retry
- * (только сеть / 429 / 5xx). Антибот → OlegonAntibotError сразу, без retry.
- * HTTP 404 НЕ ошибка (searchn.php отдаёт 404 при валидном body) —
- * валидность body проверяет вызывающий парсер.
+ * Обёртка retry для браузерных действий: 2 повтора с exponential backoff
+ * ТОЛЬКО для сетевых/timeout-ошибок навигации. Антибот и битая структура
+ * (OlegonAntibotError / OlegonInvalidPageError) не ретраятся.
  */
-async function olegonPost(
-  url: string,
-  body: string,
+async function withRetry<T>(
+  what: string,
   log: (msg: string) => void,
-): Promise<string> {
-  const headers = await sessionHeaders();
+  fn: () => Promise<T>,
+): Promise<T> {
   let lastErr: unknown = null;
-
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     await rateLimit();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
-        body,
-        signal: controller.signal,
-        redirect: "follow",
-      });
-      clearTimeout(timer);
-      if (res.status === 429 || res.status >= 500) {
-        throw new Error(`HTTP ${res.status} ${res.statusText}`);
-      }
-      const text = await res.text();
-      log(`[olegon] ${url === OLEGON_SEARCH_URL ? "search" : "detail"} HTTP ${res.status} bytes=${text.length}`);
-      if (looksLikeAntibot(text, res.url)) {
-        await saveDebugHtml("antibot", body, text);
-        throw new OlegonAntibotError(url);
-      }
-      return text;
+      return await fn();
     } catch (e) {
-      clearTimeout(timer);
-      if (e instanceof OlegonAntibotError) throw e; // не ретраим
+      if (e instanceof OlegonAntibotError || e instanceof OlegonInvalidPageError) throw e;
       lastErr = e;
       if (attempt < MAX_RETRIES) {
         const backoff = BASE_BACKOFF_MS * Math.pow(2, attempt);
         log(
-          `[olegon] fail ${url} (${e instanceof Error ? e.message : e}), ` +
+          `[olegon] fail ${what} (${e instanceof Error ? e.message.slice(0, 120) : e}), ` +
             `retry ${attempt + 1}/${MAX_RETRIES} in ${backoff}ms`,
         );
         await sleep(backoff);
       }
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error(`olegon fetch failed: ${url}`);
+  throw lastErr instanceof Error ? lastErr : new Error(`olegon ${what} failed`);
 }
 
-/** POST searchn.php (sn=query) → HTML выдачи. */
+/** Селектор формы поиска по наименованию (из реального HTML search.php). */
+const SEARCHN_INPUT_SELECTOR = 'form[action="searchn.php"] input[name="sn"]';
+
+/**
+ * Открыть search.php устойчиво. Сайт держит висящие соединения рекламных
+ * скриптов, из-за чего load-события могут таймаутиться при УЖЕ загруженном
+ * DOM (наблюдалось: 2 попытки goto по 30с впустую, третья «проходила»).
+ * Поэтому: goto(waitUntil:"commit") + ожидание РЕАЛЬНОГО маркера готовности
+ * (форма searchn), а таймаут goto при фактически доступном DOM на нужном
+ * URL не считается провалом.
+ */
+async function gotoSearchForm(page: Page, log: (msg: string) => void): Promise<void> {
+  try {
+    await page.goto(OLEGON_SEARCH_PAGE_URL, { waitUntil: "commit" });
+  } catch (e) {
+    if (!page.url().startsWith(OLEGON_BASE)) throw e;
+    log(`[olegon] goto timeout, но URL уже ${page.url()} — жду маркер готовности`);
+  }
+  try {
+    await page.waitForSelector(SEARCHN_INPUT_SELECTOR, { timeout: SELECTOR_TIMEOUT_MS });
+  } catch {
+    const html = await page.content().catch(() => "");
+    if (looksLikeAntibot(html, page.url())) {
+      await saveDebugHtml("antibot", "search-form", html);
+      throw new OlegonAntibotError("search.php");
+    }
+    // Обычная ошибка (не Invalid/Antibot) → withRetry повторит попытку.
+    throw new Error(
+      `search.php: форма searchn не появилась (url=${page.url()}, bytes=${html.length})`,
+    );
+  }
+}
+
+/**
+ * Поиск по наименованию ЧЕРЕЗ БРАУЗЕР: search.php → fill input[name="sn"]
+ * → Enter → ожидание маркера выдачи (#sresult) → page.content().
+ * Антибот на любом шаге → OlegonAntibotError (обновить bootstrap-сессию).
+ */
 export async function fetchOlegonSearchHtml(
   query: string,
   log: (msg: string) => void,
 ): Promise<string> {
-  const html = await olegonPost(OLEGON_SEARCH_URL, `sn=${encodeURIComponent(query)}`, log);
+  const html = await withRetry(`search "${query.slice(0, 60)}"`, log, async () => {
+    const page = await getPage(log);
+    await gotoSearchForm(page, log);
+    const input = page.locator(SEARCHN_INPUT_SELECTOR);
+    await input.fill(query);
+    await sleep(300);
+    await input.press("Enter");
+    // Ждём маркер ВЫДАЧИ, а не load-событие (см. gotoSearchForm).
+    try {
+      await page.waitForSelector("#sresult", { timeout: SELECTOR_TIMEOUT_MS });
+    } catch {
+      const stuck = await page.content().catch(() => "");
+      if (looksLikeAntibot(stuck, page.url())) {
+        await saveDebugHtml("antibot", query, stuck);
+        throw new OlegonAntibotError("searchn.php");
+      }
+      throw new Error(
+        `searchn.php: выдача не появилась (url=${page.url()}, bytes=${stuck.length})`,
+      );
+    }
+    const text = await page.content();
+    log(`[olegon] search bytes=${text.length} url=${page.url()}`);
+    if (looksLikeAntibot(text, page.url())) {
+      await saveDebugHtml("antibot", query, text);
+      throw new OlegonAntibotError("searchn.php");
+    }
+    return text;
+  });
   await saveDebugHtml("search", query, html);
   return html;
 }
 
-/** POST / (i=id) → HTML карточки. */
+/**
+ * Карточка (POST /, поле i) ЧЕРЕЗ БРАУЗЕРНЫЙ same-origin fetch
+ * (page.evaluate): те же cookies, без навигации — Page остаётся на выдаче.
+ */
 export async function fetchOlegonCardHtml(
   id: string,
   log: (msg: string) => void,
 ): Promise<string> {
-  const html = await olegonPost(`${OLEGON_BASE}/`, `i=${encodeURIComponent(id)}`, log);
+  const html = await withRetry(`detail i=${id}`, log, async () => {
+    const page = await getPage(log);
+    // same-origin fetch требует, чтобы Page была на barcodes.olegon.ru
+    // (после поиска — так; защита на случай прямого вызова).
+    if (!page.url().startsWith(OLEGON_BASE)) {
+      await gotoSearchForm(page, log);
+    }
+    const text = await page.evaluate(async (cardId: string) => {
+      const r = await fetch("/", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `i=${encodeURIComponent(cardId)}`,
+        credentials: "include",
+      });
+      return r.text();
+    }, id);
+    log(`[olegon] detail i=${id} bytes=${text.length}`);
+    if (looksLikeAntibot(text, "")) {
+      await saveDebugHtml("antibot", `detail-${id}`, text);
+      throw new OlegonAntibotError("card (POST /)");
+    }
+    return text;
+  });
   await saveDebugHtml("detail", id, html);
   return html;
 }

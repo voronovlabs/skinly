@@ -4,6 +4,8 @@ node_modules
 .gitignore
 .env
 .env*.local
+.env.openai
+.openai-key-*
 README.md
 Dockerfile
 Dockerfile.tools

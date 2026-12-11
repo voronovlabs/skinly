@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { resolveProductIdByAlias } from "@/lib/db/repositories/product-identifier";
 
 /**
  * ProductReview repository.
@@ -31,8 +32,18 @@ export async function resolveProductByKey(
     select: { id: true, barcode: true },
   });
   if (byBarcode) return byBarcode;
-  return prisma.product.findUnique({
+  const byId = await prisma.product.findUnique({
     where: { id: key },
+    select: { id: true, barcode: true },
+  });
+  if (byId) return byId;
+
+  // Фолбэк на alias-идентификаторы: отзыв, оставленный после скана
+  // дополнительного EAN, должен попасть на тот же товар.
+  const aliasId = await resolveProductIdByAlias(key);
+  if (!aliasId) return null;
+  return prisma.product.findUnique({
+    where: { id: aliasId },
     select: { id: true, barcode: true },
   });
 }

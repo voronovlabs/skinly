@@ -42,6 +42,7 @@ import {
   type ClassifyResult,
 } from "../farera/barcode-list";
 import {
+  closeOlegonBrowser,
   searchOlegonAndClassify,
   type OlegonCard,
 } from "../farera/olegon";
@@ -118,6 +119,9 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
   let consecutiveErrors = 0;
   let circuitBroken = false;
 
+  // Транспорт olegon — один Playwright-Chrome на весь прогон; закрываем в
+  // finally, иначе процесс не завершится.
+  try {
   for await (const { value: p } of streamJsonl<NormalizedMagnitProduct>(PATHS.normalizedJsonl)) {
     stats.scanned++;
     if (!p.barcode?.startsWith(BARCODE_PREFIX)) {
@@ -297,6 +301,9 @@ export async function runBarcodes(opts: BarcodesOptions): Promise<void> {
     } else {
       consecutiveErrors = 0;
     }
+  }
+  } finally {
+    await closeOlegonBrowser();
   }
 
   const durationSec = Math.round((Date.now() - startedAt) / 1000);

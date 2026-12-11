@@ -1,0 +1,16 @@
+# Production overrides.
+# This file intentionally contains no secrets.
+# Secrets are stored in .env (not tracked by Git).
+
+services:
+  postgres:
+    volumes:
+      - /srv/skinly/postgres:/var/lib/postgresql/data
+
+  web:
+    ports: !override
+      - "127.0.0.1:3000:3000"
+
+  tools:
+    volumes:
+      - /srv/skinly/uploads/product-images:/app/storage/product-images

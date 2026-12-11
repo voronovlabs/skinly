@@ -1,0 +1,58 @@
+# Local isolated staging. No production credentials and no outbound app network.
+name: skinly-openai-rc2
+x-app: &app
+  image: ${SKINLY_RELEASE_IMAGE:?Set the verified RC2 image}
+  platform: linux/amd64
+  restart: "no"
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [internal]
+  volumes:
+    - ./mock-openai.mjs:/opt/staging/mock-openai.mjs:ro
+  environment: &environment
+    NODE_ENV: production
+    NODE_OPTIONS: --import=/opt/staging/mock-openai.mjs
+    DATABASE_URL: postgresql://skinly_stage:local-staging-only-not-production@skinly-openai-rc2-postgres:5432/skinly_stage?schema=public
+    AUTH_SECRET: local-staging-only-auth-secret-not-production-123456
+    AUTH_URL: http://127.0.0.1:3310
+    NEXT_PUBLIC_APP_URL: http://127.0.0.1:3310
+    ASSISTANT_ENABLED: "true"
+    ASSISTANT_MAIN_PROVIDER: openai
+    ASSISTANT_MAIN_MODEL: gpt-5.4-mini-2026-03-17
+    ASSISTANT_SMALL_PROVIDER: openai
+    ASSISTANT_SMALL_MODEL: gpt-6-luna
+    ASSISTANT_FALLBACK_PROVIDER: ""
+    ASSISTANT_FALLBACK_MODEL: ""
+    ASSISTANT_DAILY_MESSAGE_LIMIT: "20"
+    ASSISTANT_MONTHLY_BUDGET_USD: "9.90"
+    OPENAI_API_KEY: sk-staging-mock-never-forwarded
+    FEATURE_AI_EXPLANATION: "false"
+    FEATURE_OPENBEAUTYFACTS: "false"
+    USE_DM_COMPATIBILITY: "true"
+services:
+  web:
+    <<: *app
+    container_name: skinly-openai-rc2-web
+  peer:
+    <<: *app
+    container_name: skinly-openai-rc2-peer
+  proxy:
+    image: ${SKINLY_RELEASE_IMAGE:?Set the verified RC2 image}
+    platform: linux/amd64
+    container_name: skinly-openai-rc2-proxy
+    command: [node, /opt/staging/staging-proxy.mjs]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:3310:3000", "127.0.0.1:3312:3001"]
+    networks: [internal, edge]
+    volumes:
+      - ./staging-proxy.mjs:/opt/staging/staging-proxy.mjs:ro
+networks:
+  internal:
+    external: true
+    name: skinly-openai-rc2-net
+  edge:
+    name: skinly-openai-rc2-edge
